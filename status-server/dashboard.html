@@ -813,6 +813,20 @@
       el.className = 'badge ' + phaseBadgeClass(phase || text);
     }
 
+    // Copy-status recovery: 
+    function isCopyRecovering(data) {
+      const phase = data.phase;
+      const state = data.state;
+      const copyPhase = data.bucardo && data.bucardo.initial_copy_phase;
+      if (phase !== 'copying' && phase !== 'configuring') return false;
+      return state === 'copy_status_unknown' || state === 'copy_status_ambiguous'
+        || (phase === 'copying' && copyPhase === 'unknown');
+    }
+
+    const COPY_RECOVERY_NOTE = 'Previous copy progress was lost on restart. The initial copy is being redone from the beginning.';
+    const COPY_RECOVERY_CALLOUT = '<div class="guide-callout">' + COPY_RECOVERY_NOTE + '</div>';
+    const COPY_RECOVERY_ACTION = { tone: 'next-yellow', main: COPY_RECOVERY_NOTE, sub: 'No action needed. Replication starts only after the copy completes.' };
+
     function getNextActionState(data) {
       const phase = data.phase;
       const state = data.state;
@@ -822,6 +836,12 @@
       if (phase === 'waiting') {
         return { tone: 'next-blue', main: 'Review checklist, then click Start Migration.', sub: 'Confirm extensions and storage sizing before beginning setup.' };
       }
+      if (phase === 'configuring' && isCopyRecovering(data)) {
+        return COPY_RECOVERY_ACTION;
+      }
+      if (phase === 'configuring' && state === 'resuming_replication') {
+        return { tone: 'next-blue', main: 'No action needed. Replication resumes automatically.', sub: 'This usually takes a minute or two.' };
+      }
       if (phase === 'starting' || phase === 'configuring') {
         return { tone: 'next-blue', main: 'No action needed. Wait for setup to complete.', sub: 'The migrator is preparing schema and Bucardo replication in the background.' };
       }
@@ -829,8 +849,8 @@
         return { tone: 'next-green', main: 'Click Start Data Copy when you are ready.', sub: 'Your app stays online while the initial copy runs.' };
       }
       if (phase === 'copying') {
-        if (state === 'paused') {
-          return { tone: 'next-yellow', main: 'Initial copy is paused -- Resume Sync will restart it from the beginning.', sub: 'Bucardo cannot resume a partial copy. Use Abort Migration if you do not want the copy to restart.' };
+        if (isCopyRecovering(data)) {
+          return COPY_RECOVERY_ACTION;
         }
         return { tone: 'next-blue', main: 'No action needed. Initial copy is in progress.', sub: 'Monitor logs and estimated progress; this can take minutes to hours.' };
       }
@@ -992,7 +1012,12 @@
 
     function updateStatusUI(data) {
       // Details card
-      setBadge(document.getElementById('statusPhase'), data.phase, data.phase);
+      const phaseBadgeEl = document.getElementById('statusPhase');
+      setBadge(phaseBadgeEl, data.phase, data.phase);
+      if (isCopyRecovering(data)) {
+        phaseBadgeEl.textContent = data.phase + ' — restarting copy';
+        phaseBadgeEl.className = 'badge badge-yellow';
+      }
       document.getElementById('statusState').textContent = data.state || '--';
       const readiness = data.cutover_readiness || {};
       const readinessEl = document.getElementById('statusReadiness');
@@ -1367,6 +1392,19 @@
         }
         return;
 
+      } else if (phase === 'configuring' && isCopyRecovering(data)) {
+        step.textContent = 'Step 3 of 6';
+        setGuideIndicator('spinner');
+        title.textContent = 'Restarting initial copy';
+        body.innerHTML = COPY_RECOVERY_CALLOUT
+          + '<p>Your Heroku app is running normally. No action is needed — this step is fully automatic.</p>';
+
+      } else if (phase === 'configuring' && data.state === 'resuming_replication') {
+        step.textContent = 'Step 4 of 6';
+        setGuideIndicator('spinner');
+        title.textContent = 'Resuming replication';
+        body.innerHTML = '<p>Your Heroku app is running normally. No action is needed — this step is fully automatic.</p>';
+
       } else if (phase === 'starting' || phase === 'configuring') {
         step.textContent = 'Step 1 of 6';
         setGuideIndicator('spinner');
@@ -1386,30 +1424,21 @@
           + '<li><span class="step-num">2</span><span class="step-text">Every row in every table will be copied to PlanetScale.</span></li>'
           + '<li><span class="step-num">3</span><span class="step-text">New changes to Heroku will be tracked and replicated automatically.</span></li>'
           + '</ol>'
-          + '<div class="guide-callout guide-callout-info">The data copy will put read load on your Heroku database. For large databases, consider running this during off-peak hours. You can pause sync once the initial copy finishes and replication enters delta mode; pausing during the initial copy itself will cause Bucardo to restart the copy from scratch when you resume.</div>'
+          + '<div class="guide-callout guide-callout-info">The data copy will put read load on your Heroku database. For large databases, consider running this during off-peak hours. The copy cannot be paused; to stop it, use Abort Migration. Pause Sync becomes available once your databases are in sync.</div>'
           + renderRebuildParallelismControl(data, false)
           + '<div class="guide-actions"><button class="btn btn-primary" onclick="startCopy(this)">Start Data Copy</button></div>';
         return;
 
       } else if (phase === 'copying') {
         step.textContent = 'Step 3 of 6';
-        const isPaused = data.state === 'paused';
-        if (isPaused) {
-          setGuideIndicator('none');
-          title.textContent = 'Data copy paused';
-          body.innerHTML = '<div class="guide-callout guide-callout-error"><strong>Initial copy is paused.</strong> Bucardo cannot resume a partial copy -- clicking Resume Sync will restart the initial copy from the beginning. Changes to your Heroku database continue to be tracked, but the bulk row copy will start over.</div>'
-            + '<p>If you only meant to reduce load on Heroku, Abort Migration removes Bucardo\'s triggers entirely. Otherwise click Resume Sync to restart the initial copy.</p>'
-            + '<div class="guide-actions"><button class="btn btn-primary btn-sm" onclick="resumeSync(this)">Resume Sync</button> <button class="btn btn-danger btn-sm" onclick="handleAction(\'abort\', this)">Abort Migration</button></div>';
-        } else {
-          setGuideIndicator('spinner');
-          title.textContent = 'Copying data to PlanetScale';
-          body.innerHTML = '<p>All existing rows are being copied from Heroku to PlanetScale. Any new changes to your Heroku database are being tracked and will be replicated automatically.</p>'
-            + '<p>Your Heroku app is running normally. For large databases this can take several hours.</p>'
-            + '<div class="guide-callout guide-callout-info">You can safely close this page and come back later. The copy will continue in the background.</div>'
-            + '<div class="guide-callout guide-callout-info"><strong>Heads up about Pause Sync:</strong> Bucardo cannot resume a partial initial copy. If you pause now, clicking Resume Sync will restart the copy from the beginning. Pausing becomes safe once the dashboard shows "Your databases are in sync".</div>'
-            + renderRebuildParallelismControl(data, true)
-            + '<div class="guide-actions"><button class="btn btn-secondary btn-sm" onclick="pauseSync(this)">Pause Sync</button> <button class="btn btn-danger btn-sm" onclick="handleAction(\'abort\', this)">Abort Migration</button></div>';
-        }
+        setGuideIndicator('spinner');
+        title.textContent = 'Copying data to PlanetScale';
+        body.innerHTML = (isCopyRecovering(data) ? COPY_RECOVERY_CALLOUT : '')
+          + '<p>All existing rows are being copied from Heroku to PlanetScale. Any new changes to your Heroku database are being tracked and will be replicated automatically.</p>'
+          + '<p>Your Heroku app is running normally. For large databases this can take several hours.</p>'
+          + '<div class="guide-callout guide-callout-info">You can safely close this page and come back later. The copy will continue in the background.</div>'
+          + renderRebuildParallelismControl(data, true)
+          + '<div class="guide-actions"><button class="btn btn-danger btn-sm" onclick="handleAction(\'abort\', this)">Abort Migration</button></div>';
 
       } else if (phase === 'rebuilding_indexes') {
         step.textContent = 'Step 3 of 6';
@@ -1454,7 +1483,7 @@
           body.innerHTML = '<p>We\'re copying all your existing data from Heroku to PlanetScale. Every row in every table is being transferred. Any new changes to your Heroku database are being tracked so nothing is missed.</p>'
             + '<p>Your Heroku app is running normally during this process. Depending on the size of your database, this can take anywhere from a few minutes to several hours for very large databases.</p>'
             + '<div class="guide-callout guide-callout-info">You can safely close this page and come back later. The migration will continue running in the background.</div>'
-            + '<div class="guide-actions">' + pauseBtn + ' <button class="btn btn-danger btn-sm" onclick="handleAction(\'abort\', this)">Abort Migration</button></div>';
+            + '<div class="guide-actions"><button class="btn btn-danger btn-sm" onclick="handleAction(\'abort\', this)">Abort Migration</button></div>';
         } else {
           setGuideIndicator('sync');
           title.textContent = 'Your databases are in sync';
@@ -1553,10 +1582,9 @@
         body.innerHTML = '<p>An error occurred during the migration. Check the error details and logs below for more information.</p>'
           + '<div class="guide-callout">Your Heroku database has not been modified. Your app is still running normally on Heroku.</div>'
           + (isSetupFailure
-            ? '<p>This error occurred during initial setup. Fix the issue (e.g., add missing primary keys), then click Retry to start again.</p>'
-            : '<p>If you need help, <a href="https://planetscale.com/contact" target="_blank">contact the PlanetScale team</a>.</p>')
+            ? '<p>This error occurred during initial setup. To start over: click <strong>Abort Migration</strong>, fix the issue (e.g., add missing primary keys), empty your PlanetScale target database, then click <strong>Start a New Migration</strong>.</p>'
+            : '<p>To start over: click <strong>Abort Migration</strong>, empty your PlanetScale target database, then click <strong>Start a New Migration</strong>. If you need help, <a href="https://planetscale.com/contact" target="_blank">contact the PlanetScale team</a>.</p>')
           + '<div class="guide-actions">'
-          + '<button class="btn btn-primary btn-sm" onclick="retryMigration(this)">Retry Migration</button> '
           + '<button class="btn btn-danger btn-sm" onclick="handleAction(\'abort\', this)">Abort Migration</button>'
           + '</div>';
 
@@ -1775,7 +1803,7 @@
         });
     }
 
-    // ---- Retry Migration ----
+    // ---- Verify Migration ----
     let verifyPollTimer = null;
     function closeVerifyModal() {
       document.getElementById('verifyModal').classList.remove('open');
@@ -1838,30 +1866,6 @@
           btn.disabled = false;
           btn.textContent = 'Start a New Migration';
           showActionResult('error', 'Reset failed', 'Network or server error.');
-        });
-    }
-
-    function retryMigration(btn) {
-      btn.disabled = true;
-      btn.innerHTML = '<span class="spinner spinner-dark"></span> Resetting...';
-      fetch('/retry', { method: 'POST', credentials: 'same-origin' })
-        .then(r => r.json())
-        .then(data => {
-          if (data.success) {
-            showActionResult('success', 'Migration reset', data.message || 'You can start the migration again.');
-            preflightCheckRan = false;
-            preflightChecks.tablesReady = false;
-            refreshStatus();
-          } else {
-            btn.disabled = false;
-            btn.textContent = 'Retry Migration';
-            showActionResult('error', 'Retry failed', data.error || 'Failed to reset migration.');
-          }
-        })
-        .catch(() => {
-          btn.disabled = false;
-          btn.textContent = 'Retry Migration';
-          showActionResult('error', 'Retry failed', 'Network or server error.');
         });
     }
 

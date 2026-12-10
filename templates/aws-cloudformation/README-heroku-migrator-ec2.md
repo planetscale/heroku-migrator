@@ -8,13 +8,18 @@ It installs Docker, builds the heroku-migrator image from source, and manages it
 docker-compose and systemd.
 
 **Use this instead of deploying to Heroku when:**
-- Your database is large enough that Heroku's 24-hour dyno restart could interrupt the initial
-  data copy (rough guideline: >~1 TB, or a database that takes more than 18 hours to copy)
+- Your source database is **over 500 GB**. 
+
+- Your database is under 500 GB but has outgrown Heroku: repeated R14 memory errors on a
+  Performance-L dyno, or an initial copy that can't finish inside Heroku's 24-hour restart
+  window
 - You want more control over the runtime environment, memory, and restart behavior
+
+
 
 ## What Gets Created
 
-- EC2 instance (Ubuntu 24.04) with Docker and heroku-migrator running under systemd
+- AWS EC2 instance (Ubuntu 24.04) with Docker and heroku-migrator running under systemd
 - EBS io2 volume for Docker image and Bucardo working data
 - Security group: SSH (port 22) open, dashboard port 8080 **not exposed** (localhost-only)
 - IAM instance profile with SSM Session Manager access
@@ -31,24 +36,19 @@ docker-compose and systemd.
 | `KeyPairName` | *(empty)* | Optional SSH key pair |
 | `YourPublicIP` | *(empty)* | Your IPv4 to restrict SSH. Get it with `curl -4 icanhazip.com`. Leave empty to allow SSH from anywhere. |
 
-### Choosing an Instance Type
 
-| Database Size | Recommended Type |
-|---|---|
-| Under 100 GB | `m7i.xlarge` |
-| 100–500 GB | `m7i.2xlarge` |
-| 500–1000 GB | `m7i.4xlarge` |
-| Over 1000 GB | `m7i.8xlarge` |
 
-Bucardo runs a PostgreSQL instance inside the container, so RAM matters. Watch
-`docker compose logs -f` for OOM signals and resize if needed.
+
 
 ## How to Deploy
 
 ### Prerequisites
 
-- VPC with a subnet that has outbound internet access (NAT Gateway or Internet Gateway)
-- The source Heroku database must be reachable from that subnet
+- VPC with a subnet that has outbound internet access (NAT Gateway or Internet Gateway), in the
+  **same AWS region** as your PlanetScale database. 
+- The source Heroku database must be reachable from that subnet. 
+- PlanetScale must be reachable on port `5432`. Use the **direct** connection string for
+  `PLANETSCALE_URL`, not the PgBouncer one. If IP restrictions are on, allow the subnet's egress IP (the instance's public IP or the NAT gateway's).
 
 ### Steps
 

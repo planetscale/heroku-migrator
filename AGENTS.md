@@ -4,7 +4,7 @@ You are helping a user migrate their Heroku Postgres database to PlanetScale usi
 
 ## Project overview
 
-This tool uses [Bucardo](https://bucardo.org/Bucardo/) to replicate data from Heroku Postgres to PlanetScale with minimal downtime. It runs as a temporary Heroku app (or Docker container) with a web dashboard for managing the migration.
+This tool uses [Bucardo](https://bucardo.org/Bucardo/) to replicate data from Heroku Postgres to PlanetScale with minimal downtime. It runs as a temporary Docker container with a web dashboard for managing the migration: as a Heroku app for source databases up to 500 GB, or on a dedicated-CPU virtual machine for anything larger (see "Deployment location and sizing" below).
 
 **Key files:**
 - `entrypoint.sh` -- Container entry point. Starts Postgres, Bucardo, and the status server. Handles state recovery after dyno restarts.
@@ -67,22 +67,40 @@ heroku pg:info -a <app-name>
 
 Look for "Data Size". If Heroku uses 10 GB, PlanetScale needs at least 20 GB. This is due to the amount of WAL which can be generated during the migration. Postgres will vacuum it up quickly, but running out of space will break the migration and it's not worth the risk. The user can always downsize their PlanetScale database after the migration is complete.
 
-### 4. Dyno sizing
+### 4. Deployment location and sizing
 
-The migrator runs PostgreSQL and Bucardo inside the dyno. Memory usage scales with write volume and data size.
+Decide **where** the migrator runs before anything else. It depends on the source database's **Data Size** (`heroku pg:info -a <app-name>`). This mirrors the README's "Where should I deploy the migrator?" section; keep the two in sync.
 
-| Database size | Recommended dyno |
-|---|---|
-| Under 10 GB, low write volume | Standard-1x (512 MB) |
-| Under 100 GB, moderate writes | Standard-2x (1 GB) |
-| Under 100 GB, high writes or many tables | Performance-M (2.5 GB) |
-| **Over 100 GB** | **Performance-L (14 GB)** |
+| Source database size | Where to deploy | Size |
+|---|---|---|
+| Up to 100 GB | Heroku | **Performance-M** dyno (2.5 GB) |
+| 100 GB to 500 GB | Heroku | **Performance-L** dyno (14 GB) |
+| **Over 500 GB** | **A virtual machine, not Heroku** | Dedicated-CPU VM (table below) |
 
-Databases over 100 GB will likely OOM on smaller dynos. A user with a 150 GB database crashed repeatedly on Standard-2x. When in doubt, start with Performance-M or Performance-L -- this is a temporary app that gets deleted after migration.
+Why 500 GB: Heroku restarts every dyno at least once every 24 hours, and a restart during the initial copy restarts the copy from scratch. At ~100 GB/hour a 500 GB copy takes 5-8+ hours; beyond that a forced restart is too likely to throw away hours of progress. Memory also scales with data size and write volume: the migrator runs PostgreSQL and Bucardo side by side.
 
-Watch for R14 memory errors: `heroku logs --tail -a <migration-app> | grep R14`
+**Heroku (up to 500 GB):**
 
-If R14 errors appear, resize immediately: `heroku ps:resize web=performance-l -a <migration-app>`
+- Databases near 100 GB with very high write volume or hundreds of tables should use Performance-L instead of Performance-M. Smaller Standard dynos can work for very small, low-write databases but are the first to hit R14; don't recommend them. A user with a 150 GB database crashed repeatedly on Standard-2x.
+- The **Deploy to Heroku button creates a Performance-M dyno** (`app.json` `formation`). For a source over 100 GB, have the user resize before Start Migration: `heroku ps:resize web=performance-l -a <migration-app>`, then confirm with `heroku ps -a <migration-app>`.
+- Manual dyno restarts reset Heroku's 24-hour clock. For a long copy, suggest `heroku ps:restart -a <migration-app>` right before Start Migration.
+- Watch for R14 memory errors: `heroku logs --tail -a <migration-app> | grep R14`. If they appear, resize immediately: `heroku ps:resize web=performance-l -a <migration-app>`. If R14 persists on Performance-L, the workload has outgrown Heroku: abort and move to a VM.
+
+**Virtual machine (over 500 GB, or a smaller database that hit Heroku's limits):**
+
+- 64-bit (x86_64) Linux with systemd, Docker Engine and the Compose plugin. Ubuntu 24.04 LTS is the tested OS. There is **no prebuilt binary or published image**: the image is built from source on the VM (`docker build`, ~15-20 min).
+- **Dedicated CPU only.** No burstable or shared-core types (AWS `t3`/`t4g`, GCP `e2-micro`/`small`/`medium`); CPU-credit throttling slows the copy to a crawl.
+- Sizing: 500 GB-1 TB → 16 vCPU / 64 GB (e.g. `m7i.4xlarge`); over 1 TB → 32 vCPU / 128 GB (e.g. `m7i.8xlarge`). Disk: at least 200 GB SSD (data streams through, but the image, Bucardo's control DB and logs live there).
+- No PostgreSQL client libraries are needed on the host; the image ships PostgreSQL 18 client tools and `DBD::Pg`. For connectivity checks: `docker run --rm --entrypoint psql heroku-migrator "<url>" -c 'SELECT version();'`.
+- Layout used by the README and the CloudFormation template: config in `/opt/heroku-migrator/.env` (same vars as Heroku, unquoted), `docker-compose.yml` running as `user: "1000:1000"` with `tmpfs /tmp:mode=1777` and bind mounts `pgdata`, `state`, `logs`, `run` under `/opt/heroku-migrator/` (**owned by uid 1000**, or initdb fails), port bound to `127.0.0.1:8080`, and a `heroku-migrator` systemd unit wrapping `docker compose up -d` / `down`.
+- No forced restarts, but a user-triggered restart (reboot, `systemctl restart`, OS updates) during the initial copy still restarts the copy. Advise avoiding them until "Your databases are in sync".
+- On AWS, point users to [templates/aws-cloudformation/](templates/aws-cloudformation/README-heroku-migrator-ec2.md), which provisions all of the above.
+
+### 4a. Connection limits
+
+The migrator holds its own connections to both databases on top of the app's: Bucardo's daemons keep connections open for the whole run, the dashboard opens short-lived ones, and on the target the index rebuild adds up to `INDEX_REBUILD_WORKERS` (default 4) concurrent connections. Check Heroku headroom with `heroku pg:info -a <app-name>` (**Connections** field); if the app is near the limit, reduce its pool sizes or temporarily upgrade the plan. `too many clients` / `remaining connection slots are reserved` in the migrator logs means connection limits.
+
+`PLANETSCALE_URL` must be the **direct** connection (port `5432`), not PgBouncer: Bucardo needs session-level behavior that transaction pooling doesn't provide. After cutover the *application* should use the pooled string (see [docs/heroku-migration-field-notes.md](docs/heroku-migration-field-notes.md)).
 
 ### 5. Vacuum check
 
@@ -102,7 +120,9 @@ Parse the Heroku host to identify the region:
 - `compute-1.amazonaws.com` = `us-east-1` (legacy naming, no region prefix)
 - `<region>.compute.amazonaws.com` = that region (e.g., `us-west-2.compute.amazonaws.com`)
 
-Match the PlanetScale database region accordingly (e.g., `us-east` for Heroku `us-east-1`).
+Match the PlanetScale database region accordingly (e.g., `us-east` for Heroku `us-east-1`). When the migrator runs on a VM, put the VM in that same region too: every sync cycle round-trips to both databases.
+
+**VM networking** (only when not on Heroku): the migrator needs outbound TCP to the Heroku Postgres host/port and to PlanetScale on `5432`, plus outbound HTTPS to GitHub, the Debian mirrors and `apt.postgresql.org` for the build. Common Runtime Heroku Postgres accepts SSL connections from the internet; databases in a **Private Space or Shield Space** do not, and need private connectivity (e.g. Heroku Postgres via PrivateLink). If PlanetScale access is IP-restricted, allow the VM's egress IP. Inbound: SSH only -- **never expose port 8080**; the dashboard is plain-HTTP Basic Auth and can run Switch Traffic. Users reach it through an SSH tunnel (`ssh -L 8080:localhost:8080 -N user@vm`) at `http://localhost:8080`.
 
 ### 7. Generated columns
 
@@ -275,13 +295,15 @@ heroku ps:resize web=performance-l -a <migration-app>
 
 If the dyno is in a crash loop after OOM, destroy and recreate the migration app with a larger dyno. Clean up the Heroku source database manually (see Cleanup section below).
 
+If the user is already on Performance-L, or the source is over 500 GB, don't keep resizing: the migration belongs on a VM (see "Deployment location and sizing"). On a VM, OOM shows up as the container being killed in `docker compose logs` / `journalctl -u heroku-migrator`; move to a larger instance type.
+
 ### Cutover blocked with stale error
 
 Dashboard shows cutover is blocked but everything else looks healthy (syncs completing, data in sync). Check the "Last Error" field -- if it says something like `Ended (CTL 999)`, that's a normal Bucardo controller restart, not a real error. If "Last Good Sync" shows a recent timestamp, replication is working fine. Use the override button to proceed.
 
 ### Setup fails, can't restart
 
-If the migration entered the `error` phase during setup, click **Retry Migration** in the dashboard. This resets to the `waiting` phase so the user can fix the issue and start again. If the dashboard is inaccessible, the user needs to destroy and recreate the migration app.
+If the migration entered the `error` phase, click **Abort Migration**: it removes Bucardo's triggers and schema from Heroku. Fix the issue, empty the PlanetScale target (a failed setup usually leaves the copied schema behind, and the next schema copy fails with `relation ... already exists`), then click **Start a New Migration**, which also restarts Bucardo. There is no Retry button: retrying in place cannot succeed because of the leftover target schema. If the dashboard is inaccessible, the user needs to destroy and recreate the migration app (on a VM: `sudo systemctl stop heroku-migrator`, empty the `pgdata`, `state`, `logs` and `run` directories under `/opt/heroku-migrator/`, then start it again).
 
 ### "could not find a temporary directory"
 
@@ -295,7 +317,7 @@ Symptom: Bucardo logs show successful delta syncs (`conflicts=0`, `All databases
 
 Root cause is almost always that `GET /status` returns `nil` for every `bucardo.*` field -- i.e. `get_bucardo_status` is failing (see the temp-directory error above), so the `copying → rebuilding_indexes/replicating` transition (guarded by `if bucardo_status`) never runs. Confirm by checking whether `bucardo.initial_copy_phase`/`current_state` in `/status` are populated. If they are `nil` while the `bucardo` CLI works inside the container, it's the temp-dir issue -- rebuild the image and restart.
 
-Note on copy-completion detection: completion is inferred from Bucardo's `Onetimecopy` line. The parser (and `entrypoint.sh` resume check) treat **anything that is not an explicit `Yes` as finished** (mirroring `scripts/stat-bucardo-repl.sh`), so a `No`, an unexpected value, or a missing line all count as "copy done" rather than stranding the run.
+Note on copy-completion detection: completion is inferred from Bucardo's `Onetimecopy` line. **Only an explicit `No` counts as finished**; `Yes` is in progress. A missing line, an unexpected value, empty output or a missing sync are `unknown` -- never "copy done". (This used to be "anything not `Yes` is finished", which broke on a recreated container: the Bucardo control DB is re-initdb'd, the sync is gone, `bucardo status planetscale_import` prints nothing, and the run was resumed with `--no-initial-copy` and promoted to `replicating` with the target missing its seed rows.) In the status server an `unknown` copy holds the run in `copying` with state `copy_status_ambiguous`; with no Bucardo output at all, `/status` returns `bucardo: null` and no transition is attempted. `scripts/stat-bucardo-repl.sh` still uses the old Yes-only check for its own display.
 
 ### `bucardo delta` never drops to 0 (deltas not purged)
 
@@ -340,17 +362,15 @@ On resume after a restart (e.g. phase persisted as `copying`), the migrator reco
 
 ## Pause/Resume safety
 
-The dashboard exposes **Pause Sync** in both the `copying` and `replicating` phases. Pause behaves very differently in each:
+The dashboard offers **Pause Sync** only once the initial copy is finished (phase `replicating`, `bucardo.initial_copy_phase === "finished"`, title "Your databases are in sync"). There pause is safe: writes are still tracked in `bucardo_delta` and drain on Resume. The longer the pause, the larger the queue. Triggers stay active while paused, so pause does not reduce write-side trigger overhead; only **Abort Migration** removes triggers.
 
-- **Phase `copying` (initial copy in progress, dashboard title "Copying data to PlanetScale"):** Warn users before they pause. Bucardo's `onetimecopy` cannot be resumed mid-table -- `bucardo pause` stops the in-flight `COPY` and `bucardo resume` restarts the initial copy from the beginning. All progress on the current table (and subsequent tables in the run) is lost. If a user needs to reduce load during the initial copy, the safer options are: wait for the copy to finish, resize to a larger Heroku Postgres plan, or **Abort Migration** and restart later.
-- **Phase `replicating` with `bucardo.initial_copy_phase === "finished"` (dashboard title "Your databases are in sync"):** Pause is safe. Writes continue to be tracked in `bucardo_delta` and drain on Resume. The longer the pause, the larger the queue.
-- Triggers remain active in both cases -- pause does not reduce write-side trigger overhead. Only **Abort Migration** removes triggers.
+**The initial copy cannot be paused.** Bucardo's `onetimecopy` cannot resume mid-table, so a pause and resume would restart the copy from the beginning. Worse, `POST /pause-sync` and `/resume-sync` record the phase as `replicating`, so after a pause during `copying` the deferred index rebuild never runs and the target is left without its secondary indexes. The dashboard therefore shows only **Abort Migration** during the copy. The endpoint itself still accepts a pause in any phase: never call it during `copying`. If a user needs to reduce load during the copy, the options are: wait for the copy to finish, resize to a larger Heroku Postgres plan, or **Abort Migration** and restart later.
 
 When triaging "my database is overloaded" reports, check `bucardo.initial_copy_phase` in `/status` before recommending Pause.
 
 ## Restart recovery
 
-`entrypoint.sh` resumes automatically after a dyno/container restart, using the phase persisted in `_ps_migrator.migration_state`. For a `copying` restart it inspects Bucardo's `Onetimecopy`: if the initial copy was already done it resumes in delta mode (`--no-initial-copy`); otherwise the full copy restarts. Either way it lands the run back in the `copying` phase (not straight to `replicating`) so the status server can run its copy-complete logic -- including any **pending deferred index rebuild** -- before promoting to `replicating`. Jumping directly to `replicating` would skip the rebuild and leave the target missing those indexes.
+`entrypoint.sh` resumes automatically after a dyno/container restart, using the phase persisted in `_ps_migrator.migration_state`. For a `copying` restart it inspects Bucardo's `Onetimecopy` (`resume_copy_decision` / `compute_resume_plan` in `entrypoint.sh`, covered by `tests/test_copy_status.sh`): only an explicit `No` resumes in delta mode (`--no-initial-copy`); `Yes` restarts the full copy. If the sync is missing or reports no copy state -- the normal case after the container is **recreated**, since the Bucardo control DB is re-initialised -- progress is treated as lost: the full copy restarts and the run shows state `copy_status_unknown` ("Previous copy progress was lost on restart; restarting initial copy") until the new copy's `Onetimecopy` goes `Yes` → `No`. **Exception -- restart during delta sync:** the persisted phase can still say `copying` after the copy has finished (until the status server promotes it, up to a 30s watcher tick, or longer while stuck in `copy_health_check_failed`). The first time the server sees an explicit `Onetimecopy: No` in `copying` it records `copy_completed_at` in `_ps_migrator.migration_state`; when that is set and the sync is gone, the entrypoint resumes with `--no-initial-copy` instead of re-copying. Changes made while the container was down are still in the source's `bucardo.delta_*` tables, which resume does not drop. A live sync reporting `Yes` still wins over the marker, and a new migration (`starting`/`waiting`) clears it. Persisted `replicating`, `rebuilding_indexes` and `index_rebuild_failed` always resume without a copy. On a plain restart (`docker restart`, EC2 reboot, crash) Bucardo's local control DB survives; for persisted `starting`/`configuring`/`copying`/`replicating` the entrypoint reads its `Onetimecopy` first and then drops it, so resume rebuilds the sync exactly as after a recreate instead of failing with `the name "heroku" already exists`. Either way it lands the run back in the `copying` phase (not straight to `replicating`) so the status server can run its copy-complete logic -- including any **pending deferred index rebuild** -- before promoting to `replicating`. Jumping directly to `replicating` would skip the rebuild and leave the target missing those indexes.
 
 ## Retrieving logs
 
@@ -358,6 +378,8 @@ When triaging "my database is overloaded" reports, check `bucardo.initial_copy_p
 
 ```bash
 curl -u admin:<password> https://<migration-app>.herokuapp.com/logs
+# On a VM (from the VM itself, or through the SSH tunnel):
+curl -u admin:<password> http://localhost:8080/logs
 ```
 
 Returns JSON with two fields:
@@ -372,6 +394,15 @@ heroku logs --tail -a <migration-app>
 
 Shows container-level output including R14 memory errors, dyno restarts, and server startup messages.
 
+### On a VM
+
+```bash
+cd /opt/heroku-migrator && sudo docker compose logs -f   # container output
+journalctl -u heroku-migrator -f                          # systemd unit (and image build, with the CloudFormation template)
+```
+
+Commands written as `docker exec <c> ...` in this guide run on a VM as `docker compose exec migrator ...` from `/opt/heroku-migrator`. On Heroku, use `heroku ps:exec -a <migration-app>`.
+
 ### Export diagnostics
 
 The dashboard has an **Export Diagnostics JSON** button (in the Details section). This dumps the full migration status, Bucardo state, progress signals, and recent logs into a single JSON blob. Ask users to share this when troubleshooting.
@@ -380,6 +411,7 @@ The dashboard has an **Export Diagnostics JSON** button (in the Details section)
 
 ```bash
 curl -u admin:<password> https://<migration-app>.herokuapp.com/status
+# On a VM: curl -u admin:<password> http://localhost:8080/status
 ```
 
 Key fields in the response:
@@ -387,7 +419,7 @@ Key fields in the response:
 - `state` -- Sub-state within the phase
 - `error` -- Error message if in error phase
 - `bucardo.current_state` -- Bucardo's replication state (`good`, `applying_changes`, `bad`, etc.)
-- `bucardo.initial_copy_phase` -- `in-progress`, `finished`, or `unknown`. Derived from Bucardo's `Onetimecopy` line; anything other than an explicit `Yes` is treated as `finished`. If all `bucardo.*` fields are `nil`, the server failed to read Bucardo status (see "could not find a temporary directory").
+- `bucardo.initial_copy_phase` -- `in-progress`, `finished`, or `unknown`. Derived from Bucardo's `Onetimecopy` line: `Yes` → `in-progress`, `No` → `finished`, a missing line or any other value → `unknown` (the run holds in `copying` / `copy_status_ambiguous`). If all `bucardo.*` fields are `nil`, the server failed to read Bucardo status (see "could not find a temporary directory").
 - `bucardo.last_good_sync` -- Timestamp of last successful sync
 - `bucardo.last_error` -- Last Bucardo error string (may be stale)
 - `rebuild_config` -- Index-rebuild settings: `workers`, `workers_default`, `parallel_maintenance_workers`, `maintenance_work_mem`, `max_workers`, and `deferral_disabled` (true when `DISABLE_INDEX_DEFERRAL=true`).
@@ -439,7 +471,7 @@ SELECT count(*) FROM pg_namespace WHERE nspname = 'bucardo';
 | `replicating` | Initial copy done, real-time replication active. | Verify data, then click Switch Traffic when ready. |
 | `switched` | Writes blocked on Heroku. | Optionally run **Verify Migration** (source is now frozen), update app's DATABASE_URL to PlanetScale, verify the app, then Complete or Revert. |
 | `completed` | Migration done, triggers removed. | Delete the migration app. |
-| `error` | Something failed. | Check error message and logs. Click Retry or Abort. |
+| `error` | Something failed. | Check error message and logs. Abort Migration, fix the issue, empty the target, then Start a New Migration. |
 
 ### Cutover readiness levels
 

@@ -371,7 +371,7 @@ reset_bucardo
 qe "SELECT bucardo.fixture_mk('public','users','public_users')" >/dev/null
 run_script
 assert_eq "indexes present before teardown" "0" "$(uncovered)"
-# What rm-bucardo-repl.sh does to the source on cleanup/abort/retry:
+# What rm-bucardo-repl.sh does to the source on cleanup/abort/reset:
 qe "DROP SCHEMA IF EXISTS bucardo CASCADE" >/dev/null
 assert_eq "no dex4_* index survives teardown" "0" \
   "$(q "SELECT count(*) FROM pg_class WHERE relname LIKE 'dex4\_%'")"
