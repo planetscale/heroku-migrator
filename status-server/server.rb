@@ -206,7 +206,20 @@ end
 MIGRATION_STATE_TABLE = "_ps_migrator.migration_state"
 
 def ensure_migration_state_table
-  ps_migrate_query("CREATE SCHEMA IF NOT EXISTS _ps_migrator; CREATE TABLE IF NOT EXISTS #{MIGRATION_STATE_TABLE} (id integer PRIMARY KEY DEFAULT 1, phase text NOT NULL, started_at text, switched_at text, completed_at text, error text, updated_at text)")
+  ps_migrate_query("CREATE SCHEMA IF NOT EXISTS _ps_migrator; CREATE TABLE IF NOT EXISTS #{MIGRATION_STATE_TABLE} (id integer PRIMARY KEY DEFAULT 1, phase text NOT NULL, started_at text, switched_at text, completed_at text, error text, updated_at text, copy_completed_at text); ALTER TABLE #{MIGRATION_STATE_TABLE} ADD COLUMN IF NOT EXISTS copy_completed_at text")
+end
+
+$copy_completed_marked = false
+
+def mark_copy_completed
+  return if $copy_completed_marked
+  return unless PLANETSCALE_URL
+  ensure_migration_state_table
+  now = Time.now.utc.iso8601
+  ps_migrate_query("UPDATE #{MIGRATION_STATE_TABLE} SET copy_completed_at = '#{now}', updated_at = '#{now}' WHERE id = 1 AND copy_completed_at IS NULL")
+  $copy_completed_marked = true if $?&.success?
+rescue => e
+  $stderr.puts "Failed to record copy completion: #{e.message}"
 end
 
 def read_persistent_state
@@ -228,8 +241,11 @@ def write_persistent_state(phase, extras = {})
   completed = extras[:completed_at] || "NULL"
   error_val = extras[:error]&.gsub("'", "''") || ""
   started = extras[:started_at] || now
+  new_run = ["waiting", "starting"].include?(phase)
+  reset_copy_marker = new_run ? ", copy_completed_at = NULL" : ""
 
-  ps_migrate_query("INSERT INTO #{MIGRATION_STATE_TABLE} (id, phase, started_at, switched_at, completed_at, error, updated_at) VALUES (1, '#{phase}', '#{started}', #{switched == 'NULL' ? 'NULL' : "'#{switched}'"}, #{completed == 'NULL' ? 'NULL' : "'#{completed}'"}, '#{error_val}', '#{now}') ON CONFLICT (id) DO UPDATE SET phase = '#{phase}', switched_at = #{switched == 'NULL' ? 'NULL' : "'#{switched}'"}, completed_at = #{completed == 'NULL' ? 'NULL' : "'#{completed}'"}, error = '#{error_val}', updated_at = '#{now}'")
+  ps_migrate_query("INSERT INTO #{MIGRATION_STATE_TABLE} (id, phase, started_at, switched_at, completed_at, error, updated_at) VALUES (1, '#{phase}', '#{started}', #{switched == 'NULL' ? 'NULL' : "'#{switched}'"}, #{completed == 'NULL' ? 'NULL' : "'#{completed}'"}, '#{error_val}', '#{now}') ON CONFLICT (id) DO UPDATE SET phase = '#{phase}', switched_at = #{switched == 'NULL' ? 'NULL' : "'#{switched}'"}, completed_at = #{completed == 'NULL' ? 'NULL' : "'#{completed}'"}, error = '#{error_val}', updated_at = '#{now}'#{reset_copy_marker}")
+  $copy_completed_marked = false if new_run
 rescue => e
   $stderr.puts "Failed to write persistent state: #{e.message}"
 end
@@ -274,8 +290,14 @@ def get_bucardo_status
     when /^Onetimecopy\s+:\s+(.+)/
       copy_raw = $1.strip
       result["initial_copy_phase_raw"] = copy_raw
-      # "Yes" => copy still running; anything else (incl. "No") => finished.
-      result["initial_copy_phase"] = copy_raw.match?(/\AYes\b/i) ? "in-progress" : "finished"
+      result["initial_copy_phase"] =
+        if copy_raw.match?(/\AYes\b/i)
+          "in-progress"
+        elsif copy_raw.match?(/\ANo\b/i)
+          "finished"
+        else
+          "unknown"
+        end
     when /^Rows deleted\/inserted\s+:\s+([\d,]+)\s+\/\s+([\d,]+)/
       deleted = $1.to_s.delete(",").to_i
       inserted = $2.to_s.delete(",").to_i
@@ -293,16 +315,8 @@ def get_bucardo_status
     end
   end
 
-  # No Onetimecopy line (some builds drop it when done): a sync with a real
-  # current state has finished its initial copy.
-  if result["initial_copy_phase"].nil?
-    result["initial_copy_phase"] =
-      if result["current_state"] && result["current_state"] != "not-yet-started"
-        "finished"
-      else
-        "unknown"
-      end
-  end
+  # No Onetimecopy 
+  result["initial_copy_phase"] ||= "unknown"
 
   result
 rescue StandardError => e
@@ -1256,7 +1270,9 @@ def apply_auto_transitions(combined, bucardo_status, persisted_phase)
   already_beyond_copy = ["replicating", "switched", "cleaning_up", "completed"].include?(combined["phase"]) ||
     ["replicating", "switched", "cleaning_up", "completed"].include?(persisted_phase)
 
-  if ["starting", "configuring", "ready_to_copy"].include?(combined["phase"]) &&
+  # Setup owns starting/configuring; promoting them here could overwrite a setup error.
+  if combined["phase"] == "ready_to_copy" &&
+     read_status_file["phase"] == "ready_to_copy" &&
      copy_phase == "in-progress" &&
      current_state != "not-yet-started" &&
      !already_beyond_copy
@@ -1273,6 +1289,8 @@ def apply_auto_transitions(combined, bucardo_status, persisted_phase)
   end
 
   if combined["phase"] == "copying"
+    mark_copy_completed if copy_phase == "finished"
+
     if copy_phase == "finished" && bucardo_healthy_for_replication?(bucardo_status)
       if index_rebuild_pending?
         # Rebuild deferred indexes first; reflect the phase now so concurrent
@@ -1937,67 +1955,6 @@ server.mount_proc "/cleanup" do |req, res|
   end
 
   res.body = JSON.generate({ success: true, message: "Cleanup started. Check /status for progress." })
-end
-
-# POST /retry - reset to waiting so the user can fix issues and start again
-server.mount_proc "/retry" do |req, res|
-  require_auth(req, res)
-
-  unless req.request_method == "POST"
-    res.status = 405
-    res.content_type = "application/json"
-    res.body = JSON.generate({ error: "Method not allowed" })
-    next
-  end
-
-  res.content_type = "application/json"
-
-  current = read_status_file
-  unless current["phase"] == "error"
-    res.status = 409
-    res.body = JSON.generate({ success: false, error: "Retry is only available when the migration is in an error state (current phase: #{current["phase"]})." })
-    next
-  end
-
-  started_at = current["started_at"]
-
-  # A failed attempt may have already registered "heroku"/"planetscale" in
-  # Bucardo's catalog. Tear that down before resetting to "waiting" so the
-  # next attempt's mk-bucardo-repl.sh doesn't collide with a stale entry.
-  File.write(STATUS_FILE, JSON.generate({
-    phase: "cleaning_up",
-    state: "removing_replication",
-    message: "Removing Bucardo replication before retry...",
-    error: nil,
-    started_at: started_at,
-  }))
-  write_persistent_state("cleaning_up", started_at: started_at)
-
-  # Run cleanup in a thread so we can respond immediately
-  Thread.new do
-    success, output = run_bucardo_teardown
-
-    if success
-      File.write(STATUS_FILE, JSON.generate({
-        phase: "waiting",
-        state: "ready",
-        message: "Ready to start migration.",
-        error: nil,
-      }))
-      write_persistent_state("waiting")
-    else
-      File.write(STATUS_FILE, JSON.generate({
-        phase: "error",
-        state: "retry_cleanup_failed",
-        message: "Failed to remove Bucardo replication before retry.",
-        error: output,
-        started_at: started_at,
-      }))
-      write_persistent_state("error", started_at: started_at, error: output&.slice(0, 500))
-    end
-  end
-
-  res.body = JSON.generate({ success: true, message: "Cleaning up previous attempt. Check /status for progress." })
 end
 
 # POST /reset - return the tool to a fresh "waiting" state after a finished run

@@ -108,6 +108,17 @@ application config:
 sslrootcert=/etc/ssl/certs/ca-certificates.crt
 ```
 
+## Migrator connection limits
+
+The migrator holds its own connections to both databases, in addition to whatever your application already uses:
+
+- **Heroku (source):** Bucardo's background processes each keep connections open for the whole migration, and the dashboard opens short-lived ones while it's in use.
+- **PlanetScale (target):** the same Bucardo connections, plus up to `INDEX_REBUILD_WORKERS` (default `4`) concurrent connections while indexes are rebuilt after the initial copy.
+
+Before you start, check that your Heroku Postgres plan has headroom. `heroku pg:info -a your-app-name` shows current usage against the plan's limit in the **Connections** field. If your app is already near the limit, reduce its pool sizes for the duration of the migration or temporarily upgrade the plan. If you see `too many clients` or `remaining connection slots are reserved` in the migrator's logs, connection limits are the cause.
+
+On PlanetScale, the migrator must use a **direct** connection (port `5432`). Bucardo needs session-level behavior that a transaction-pooling PgBouncer doesn't provide. After cutover, point your *application* at the pooled connection string instead; see [Prefer pooled app connections after cutover](#prefer-pooled-app-connections-after-cutover).
+
 ## Prefer pooled app connections after cutover
 
 PlanetScale direct Postgres connections have a connection ceiling. Production
@@ -146,9 +157,8 @@ ORDER BY nspname;
 
 Clean up abandoned temporary schemas only after confirming they are truly not needed.
 
-If stale schemas or tables cause setup to fail, aborting may leave the migration 
-in a stuck state. After cleanup, start the next attempt with a fresh PlanetScale target
-if the previous target was partially written.
+If stale schemas or tables cause setup to fail, clean them up, then start the next
+attempt with a fresh PlanetScale target if the previous target was partially written.
 
 If setup fails during table validation or row inspection, also check old temp or
 staging tables for invalid encoding. Bad bytes in rarely used tables can still
@@ -157,16 +167,13 @@ break Bucardo validation. (e.g. Bucardo's validate_goat fails on Latin-1 bytes)
 ## Verify schema-dependent application objects
 
 The migrator copies schema with `pg_dump --schema-only`, so ordinary schema
-objects should come across during setup. Still, verify application-critical
-objects on PlanetScale before cutover, especially if setup was retried, run with
-`--skip-schema`, or affected by extension compatibility.
-
-Examples to verify:
+objects should come across during setup. The dashboard's **Verify Migration**
+check covers tables, columns, indexes, constraints, sequences, and extensions,
+but not everything your app depends on. Verify these on PlanetScale before
+cutover, especially if setup was retried or affected by extension compatibility:
 
 - user-defined functions used by app queries
 - views used by app queries
-- sequences expected by app code
-- generated columns
 - extension-backed objects
 
 For functions:

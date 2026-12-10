@@ -41,6 +41,14 @@ if [ -z "$PRIMARY" -o -z "$REPLICA" ]
 then usage 1
 fi
 
+PRIMARY_VERSION_NUM=$(psql "$PRIMARY" -Atc "SHOW server_version_num;")
+REPLICA_VERSION_NUM=$(psql "$REPLICA" -Atc "SHOW server_version_num;")
+for v in "$PRIMARY_VERSION_NUM" "$REPLICA_VERSION_NUM"; do
+  case "$v" in
+    ''|*[!0-9]*) echo "Could not read server_version_num from the source or target (got '$v')" >&2; exit 1 ;;
+  esac
+done
+
 # pg_partman can be installed in any schema, so resolve it once. quote_ident
 # makes it safe to interpolate below.
 PM_SCHEMA=$(psql "$PRIMARY" -A -t -c "
@@ -65,7 +73,6 @@ if [ "$SKIP_SCHEMA" -eq 0 ]; then
   echo "Copying schema from primary to replica..."
 
   EXCLUDE_PATTERN="^COMMENT ON EXTENSION |^CREATE TRIGGER bucardo_"
-  REPLICA_VERSION_NUM=$(psql "$REPLICA" -Atc "SHOW server_version_num;")
   if [ "$REPLICA_VERSION_NUM" -lt 170000 ]; then
     EXCLUDE_PATTERN="$EXCLUDE_PATTERN|^SET transaction_timeout = 0;$"
   fi
@@ -104,8 +111,12 @@ bucardo add database "planetscale" \
   password="$(echo "$REPLICA" | cut -d ":" -f 3 | cut -d "@" -f 1)" \
   dbname="$(echo "$REPLICA" | cut -d "/" -f 4 | cut -d "?" -f 1)"
 
-bucardo update database planetscale dbconn='options=--transaction_timeout=0'
-bucardo update database heroku dbconn='options=--transaction_timeout=0'
+if [ "$REPLICA_VERSION_NUM" -ge 170000 ]; then
+  bucardo update database planetscale dbconn='options=--transaction_timeout=0'
+fi
+if [ "$PRIMARY_VERSION_NUM" -ge 170000 ]; then
+  bucardo update database heroku dbconn='options=--transaction_timeout=0'
+fi
 
 # Add all the sequences and tables to Bucardo.
 bucardo add all sequences --relgroup "planetscale_import"

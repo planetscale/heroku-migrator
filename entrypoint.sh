@@ -91,6 +91,65 @@ fi
 cd "$HOME" || true
 
 # ---------------------------------------------------------------------------
+# Resume decision: was the initial copy finished before the restart?
+# ---------------------------------------------------------------------------
+# Prints one of:
+#   in_progress  -- sync exists and reports "Onetimecopy : Yes"
+#   complete     -- sync exists and reports an explicit "Onetimecopy : No"
+#   unknown      -- sync missing, `bucardo status` failed, printed nothing, or
+#                   printed no recognisable Onetimecopy value
+resume_copy_decision() {
+  local out val
+  if ! out=$(bucardo status planetscale_import 2>/dev/null); then
+    echo "unknown"
+    return 0
+  fi
+  if [ -z "$(printf '%s' "$out" | tr -d '[:space:]')" ]; then
+    echo "unknown"
+    return 0
+  fi
+  val=$(printf '%s\n' "$out" | sed -n 's/^Onetimecopy[[:space:]]*:[[:space:]]*//p' | head -n 1 | tr -d '[:space:]')
+  case "$val" in
+    [Yy][Ee][Ss]*) echo "in_progress" ;;
+    [Nn][Oo]|[Nn][Oo][!A-Za-z]*) echo "complete" ;;
+    *) echo "unknown" ;;
+  esac
+}
+
+compute_resume_plan() {
+  local persisted_phase="$1" decision
+  RESUME_ARGS="--skip-schema"
+  should_skip_initial_copy=0
+  COPY_STATUS_UNKNOWN=0
+  if [ "$persisted_phase" = "replicating" ]; then
+    should_skip_initial_copy=1
+  elif [ "$persisted_phase" = "copying" ]; then
+    decision=${SURVIVING_COPY_DECISION:-$(resume_copy_decision)}
+    case "$decision" in
+      complete)
+        echo "Initial copy was already finished before restart (Onetimecopy: No); resuming without initial copy."
+        should_skip_initial_copy=1
+        ;;
+      in_progress)
+        echo "Initial copy was still running before restart (Onetimecopy: Yes); restarting initial copy."
+        ;;
+      *)
+        if [ -n "${PERSISTED_COPY_COMPLETED:-}" ]; then
+          echo "Bucardo sync 'planetscale_import' is missing or reports no Onetimecopy state, but the initial copy was recorded complete at ${PERSISTED_COPY_COMPLETED}; resuming delta replication without re-copying."
+          should_skip_initial_copy=1
+        else
+          echo "WARNING: Bucardo sync 'planetscale_import' is missing or reports no Onetimecopy state (container recreated?). Previous copy progress was lost; restarting initial copy."
+          COPY_STATUS_UNKNOWN=1
+        fi
+        ;;
+    esac
+  fi
+  if [ "$should_skip_initial_copy" -eq 1 ]; then
+    RESUME_ARGS="--skip-schema --no-initial-copy"
+  fi
+}
+
+# ---------------------------------------------------------------------------
 # Migration state from the target (survives container restarts)
 # ---------------------------------------------------------------------------
 echo "Checking for existing migration state..."
@@ -98,6 +157,8 @@ PERSISTED_PHASE=""
 PERSISTED_STARTED=""
 PERSISTED_SWITCHED=""
 PERSISTED_COMPLETED=""
+PERSISTED_COPY_COMPLETED=""
+SURVIVING_COPY_DECISION=""
 
 STATE_ROW=$(psql "$PLANETSCALE_URL" -A -t -c "SELECT phase, started_at, switched_at, completed_at FROM _ps_migrator.migration_state WHERE id = 1" 2>/dev/null || echo "")
 if [ -n "$STATE_ROW" ]; then
@@ -106,6 +167,9 @@ if [ -n "$STATE_ROW" ]; then
   PERSISTED_SWITCHED=$(echo "$STATE_ROW" | cut -d'|' -f3)
   PERSISTED_COMPLETED=$(echo "$STATE_ROW" | cut -d'|' -f4)
   echo "Found existing migration state: phase=$PERSISTED_PHASE"
+  PERSISTED_COPY_COMPLETED=$(psql "$PLANETSCALE_URL" -A -t -c "SELECT copy_completed_at FROM _ps_migrator.migration_state WHERE id = 1" 2>/dev/null || echo "")
+  PERSISTED_COPY_COMPLETED=$(printf '%s' "$PERSISTED_COPY_COMPLETED" | tr -d '[:space:]')
+  [ -n "$PERSISTED_COPY_COMPLETED" ] && echo "Initial copy was recorded complete at $PERSISTED_COPY_COMPLETED"
 fi
 
 # ---------------------------------------------------------------------------
@@ -204,11 +268,6 @@ if [ "$PERSISTED_PHASE" != "completed" ] && [ "$PERSISTED_PHASE" != "aborted" ];
 
   CURRENT_USER="$(whoami 2>/dev/null || echo pg)"
 
-  if ! psql -h "$PGSOCKET" -p "$PGPORT" -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = 'bucardo'" | grep -q 1; then
-    echo "Creating bucardo database..."
-    createdb -h "$PGSOCKET" -p "$PGPORT" bucardo
-  fi
-
   cat > /etc/bucardorc <<RCEOF
 piddir = /var/run/bucardo
 log_conflict_file = /var/log/bucardo/log.bucardo.conflict
@@ -217,6 +276,32 @@ dbport = $PGPORT
 dbname = bucardo
 dbuser = $CURRENT_USER
 RCEOF
+
+  BUCARDO_DB_EXISTS=0
+  if psql -h "$PGSOCKET" -p "$PGPORT" -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = 'bucardo'" | grep -q 1; then
+    BUCARDO_DB_EXISTS=1
+  fi
+
+  # A catalog that survived a restart makes resume fail with "database already exists".
+  case "$PERSISTED_PHASE" in
+    copying|replicating|configuring|starting)
+      if [ "$BUCARDO_DB_EXISTS" -eq 1 ]; then
+        SURVIVING_COPY_DECISION=$(resume_copy_decision)
+        echo "Resetting Bucardo catalog left from before the restart (initial copy: $SURVIVING_COPY_DECISION)..."
+        rm -f /var/run/bucardo/*.pid 2>/dev/null || true
+        if dropdb -h "$PGSOCKET" -p "$PGPORT" --if-exists bucardo; then
+          BUCARDO_DB_EXISTS=0
+        else
+          echo "WARNING: could not drop the old Bucardo catalog; resume may fail."
+        fi
+      fi
+      ;;
+  esac
+
+  if [ "$BUCARDO_DB_EXISTS" -eq 0 ]; then
+    echo "Creating bucardo database..."
+    createdb -h "$PGSOCKET" -p "$PGPORT" bucardo
+  fi
 
   echo "Installing Bucardo..."
   echo "p" | bucardo install \
@@ -251,22 +336,16 @@ if [ "$PERSISTED_PHASE" = "copying" ] || [ "$PERSISTED_PHASE" = "replicating" ] 
 EOF
 
   # Preserve initial-copy semantics unless we know copy already finished.
-  RESUME_ARGS="--skip-schema"
-  should_skip_initial_copy=0
-  if [ "$PERSISTED_PHASE" = "replicating" ]; then
-    should_skip_initial_copy=1
-  elif [ "$PERSISTED_PHASE" = "copying" ]; then
-    # Onetimecopy "Yes" => copy still running; anything else => done, resume in
-    # delta mode rather than re-copying.
-    ONETIME_COPY=$(bucardo status planetscale_import 2>/dev/null | awk -F " : " '/^Onetimecopy/ {print $2}' | tr -d '[:space:]')
-    if ! echo "$ONETIME_COPY" | grep -qi "^Yes"; then
-      echo "Initial copy was already finished before restart; resuming without initial copy."
-      should_skip_initial_copy=1
-    fi
-  fi
+  compute_resume_plan "$PERSISTED_PHASE"
 
-  if [ "$should_skip_initial_copy" -eq 1 ]; then
-    RESUME_ARGS="--skip-schema --no-initial-copy"
+  if [ "$COPY_STATUS_UNKNOWN" -eq 1 ]; then
+    cat > /opt/bucardo/state/status.json <<EOF
+{"phase":"configuring","state":"copy_status_unknown","message":"Previous copy progress was lost on restart; restarting initial copy.","error":null,"started_at":"${PERSISTED_STARTED}"}
+EOF
+  elif [ "$should_skip_initial_copy" -eq 1 ]; then
+    cat > /opt/bucardo/state/status.json <<EOF
+{"phase":"configuring","state":"resuming_replication","message":"Resuming replication after restart.","error":null,"started_at":"${PERSISTED_STARTED}"}
+EOF
   fi
 
   # Check the script's exit status.
@@ -274,7 +353,6 @@ EOF
   RESUME_RC=${PIPESTATUS[0]}
   if [ "$RESUME_RC" -eq 0 ]; then
     echo "Replication resumed!"
-    bucardo kick planetscale_import 0 || true
 
     if [ "$should_skip_initial_copy" -eq 1 ]; then
       # Land in "copying" (not "replicating") so the status server can run any
@@ -282,6 +360,13 @@ EOF
       RESUMED_PHASE="copying"
       RESUMED_STATE="initial_copy_complete"
       RESUMED_MESSAGE="Initial copy complete. Finalizing replication (rebuilding any deferred indexes)..."
+    elif [ "$COPY_STATUS_UNKNOWN" -eq 1 ]; then
+      # Not "initial_copy_complete": the copy is being redone from scratch.
+      # The status server keeps this state until Bucardo's Onetimecopy goes
+      # Yes -> No on the new sync.
+      RESUMED_PHASE="copying"
+      RESUMED_STATE="copy_status_unknown"
+      RESUMED_MESSAGE="Previous copy progress was lost on restart; restarting initial copy."
     else
       RESUMED_PHASE="copying"
       RESUMED_STATE="initial_copy"
@@ -291,6 +376,7 @@ EOF
     cat > /opt/bucardo/state/status.json <<EOF
 {"phase":"${RESUMED_PHASE}","state":"${RESUMED_STATE}","message":"${RESUMED_MESSAGE}","error":null,"started_at":"${PERSISTED_STARTED}"}
 EOF
+    bucardo kick planetscale_import || true
   else
     ERROR_MSG=$(tail -5 /opt/bucardo/state/setup.log | tr '\n' ' ' | sed 's/"/\\"/g')
     # Missing schema on target: resume uses --skip-schema and can't recover.

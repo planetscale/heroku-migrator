@@ -118,6 +118,7 @@ chmod +x "$FAKE_BIN_DIR/psql"
 
 log "Starting test server on port $TEST_PORT..."
 
+export TZ=UTC
 export TEST_STATE_DIR
 export FAKE_BUCARDO_OUTPUT
 export PORT="$TEST_PORT"
@@ -293,43 +294,52 @@ else
   fail "GET /status → cutover_readiness.level=$level (expected ready)"
 fi
 
-# === SCENARIO 7: Retry from error ===========================================
+# === SCENARIO 7: Abort from error, then start a new migration ==============
 
-log "Scenario 7: Retry from error state"
+log "Scenario 7: Abort from error, then Start a New Migration"
 
 write_status << 'EOF'
 {"phase":"error","state":"setup_failed","message":"Setup failed","error":"something broke","started_at":"2026-01-01T00:00:00Z"}
 EOF
 rm -f "$TEST_STATE_DIR/rm_bucardo_repl_called"
 
-http_check POST /retry 200 '"success":true'
+http_check POST /abort 200 '"success":true'
 
-# Verify phase reset to waiting
-sleep 0.5
-level=$(get_status_field "phase")
-if [ "$level" = "waiting" ]; then
-  pass "After retry, phase=waiting"
+phase=""
+for _ in $(seq 1 20); do
+  phase=$(get_status_field "phase")
+  [ "$phase" = "aborted" ] && break
+  sleep 0.5
+done
+if [ "$phase" = "aborted" ]; then
+  pass "After abort from error, phase=aborted"
 else
-  fail "After retry, phase=$level (expected waiting)"
+  fail "After abort from error, phase=$phase (expected aborted)"
 fi
 
-# Verify retry deregistered the stale Bucardo databases before resetting,
-# so the next attempt's mk-bucardo-repl.sh won't collide with them.
 if [ -f "$TEST_STATE_DIR/rm_bucardo_repl_called" ]; then
-  pass "Retry ran rm-bucardo-repl.sh to remove stale Bucardo catalog entries"
+  pass "Abort ran rm-bucardo-repl.sh to remove Bucardo from the source"
 else
-  fail "Retry did not run rm-bucardo-repl.sh"
+  fail "Abort did not run rm-bucardo-repl.sh"
 fi
 
-# === SCENARIO 8: Retry blocked from non-error phase =========================
+http_check POST /reset 200 '"success":true'
+phase=$(get_status_field "phase")
+if [ "$phase" = "waiting" ]; then
+  pass "After Start a New Migration, phase=waiting"
+else
+  fail "After Start a New Migration, phase=$phase (expected waiting)"
+fi
 
-log "Scenario 8: Retry blocked from non-error phase"
+# === SCENARIO 8: Start a New Migration blocked mid-run ======================
+
+log "Scenario 8: Start a New Migration blocked from a running phase"
 
 write_status << 'EOF'
 {"phase":"replicating","state":"running","message":"Replicating","error":null,"started_at":"2026-01-01T00:00:00Z"}
 EOF
 
-http_check POST /retry 409
+http_check POST /reset 409
 
 # === SCENARIO 9: Setup failure fails closed =================================
 #

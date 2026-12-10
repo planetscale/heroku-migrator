@@ -34,7 +34,7 @@
   },
   "formation": {
     "web": {
-      "size": "standard-2x"
+      "size": "performance-m"
     }
   }
 }

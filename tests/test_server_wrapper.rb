@@ -73,10 +73,18 @@ replacements.each do |old, new_val|
   source = source.sub(old, new_val)
 end
 
-# Stub out persistent state queries: there is no real target database.
+# Stub out persistent state queries: there is no real target database. If
+# PS_MIGRATE_SQL_LOG is set, each query is appended there so tests can assert
+# what the server would have written to the target.
 source = source.sub(
   /^def ps_migrate_query\(sql\).*?^end/m,
-  "def ps_migrate_query(sql)\n  \"\"\nend"
+  <<~'RUBY'.chomp
+    def ps_migrate_query(sql)
+      log = ENV["PS_MIGRATE_SQL_LOG"]
+      File.open(log, "a") { |f| f.puts(sql.gsub("\n", " ")) } if log && !log.empty?
+      ""
+    end
+  RUBY
 )
 
 eval(source, binding, server_path, 1)
