@@ -37,9 +37,12 @@ RUN apt-get update && \
       perl \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Bucardo from source
-RUN curl -L -S -f -s -o /tmp/bucardo-${BUCARDO_VERSION}.tar.gz \
-      https://bucardo.org/downloads/Bucardo-${BUCARDO_VERSION}.tar.gz && \
+# Some Heroku builders receive HTTP 403 from bucardo.org. Debian mirrors
+# the original release tarball. Both sources must match the same digest.
+RUN (curl -fsSL -o /tmp/bucardo-${BUCARDO_VERSION}.tar.gz \
+       https://bucardo.org/downloads/Bucardo-${BUCARDO_VERSION}.tar.gz || \
+     curl -fsSL -o /tmp/bucardo-${BUCARDO_VERSION}.tar.gz \
+       https://deb.debian.org/debian/pool/main/b/bucardo/bucardo_${BUCARDO_VERSION}.orig.tar.gz) && \
     echo "${BUCARDO_SHA256}  /tmp/bucardo-${BUCARDO_VERSION}.tar.gz" | sha256sum -c - && \
     tar -C /tmp -xf /tmp/bucardo-${BUCARDO_VERSION}.tar.gz && \
     cd /tmp/Bucardo-${BUCARDO_VERSION} && \
