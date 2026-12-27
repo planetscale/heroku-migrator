@@ -171,6 +171,7 @@
     #logs label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
     #logs .row { gap: 16px; }
     #logTime { padding: 12px 20px; }
+    #phaseLink { display: block; width: fit-content; margin-bottom: 16px; font-weight: 500; }
     #result, #offline { margin-bottom: 24px; padding: 16px 20px; }
     #result > * { padding: 0; border: none; }
     #result > * + * { margin-top: 8px; }
@@ -265,6 +266,7 @@
   </header>
   <main class="wrap">
     <div id="offline" hidden class="panel error" role="alert">Status unavailable. Retrying automatically…</div>
+    <div role="status"><a href="#migration" id="phaseLink" hidden></a></div>
     <div id="result" hidden class="panel" role="status">
       <div class="between"><strong id="resultTitle"></strong><button class="small" id="dismiss">Dismiss</button></div>
       <p id="resultMessage"></p>
@@ -345,6 +347,16 @@
     let view;
     let logs;
     let lastLogTime;
+    let lastIndexCount;
+    const staleAfter = 15000;
+
+    function updatePhaseLink() {
+      const link = $('phaseLink');
+      link.hidden = view === 'migration' || !statusData;
+      const text = $('headline').textContent + ' →';
+      if (link.textContent !== text) link.textContent = text;
+      link.classList.toggle('error', ['error', 'index_rebuild_failed'].includes(statusData?.phase));
+    }
 
     function selectView() {
       const hash = location.hash.slice(1);
@@ -355,6 +367,7 @@
         if (id === view) link.setAttribute('aria-current', 'page');
         else link.removeAttribute('aria-current');
       }
+      updatePhaseLink();
       window.scrollTo(0, 0);
       if (view === 'logs' && ($('auto').checked || !logs)) refreshLogs();
     }
@@ -413,14 +426,15 @@
       if (data.switched_at) run.push(['Switched', time(data.switched_at)]);
       if (data.completed_at) run.push(['Ended', time(data.completed_at)]);
       if (phase === 'replicating') run.push(['Cutover readiness', state === 'paused' ? 'Paused' : label(data.cutover_readiness?.level)]);
+      if (lastIndexCount > 0) run.push(['Indexes left to rebuild', lastIndexCount]);
       if (data.error) run.push(['Error', data.error, true]);
       let html = `<div class="panel"><h2>Migration</h2>${metrics(run, 'details-grid')}</div>`;
       if (b && !b.error) {
         const fields = [['Status', b.active], ['Current state', label(b.current_state)], ['Initial copy', label(b.initial_copy_phase)],
           ['Tables in sync', b.tables_in_sync]];
-        const copy = signals.byte_weighted;
+        const copy = copyEstimate(data);
         if (copy?.total_bytes > 0) {
-          fields.push(['Data copied (estimate)', bytes(copy.copied_bytes) + ' of ' + bytes(copy.total_bytes)],
+          fields.push(['Estimated data copied · public schema', bytes(copy.copied_bytes) + ' of ' + bytes(copy.total_bytes)],
             ['Copy progress', Number.isFinite(copy.percent) ? copy.percent + '%' : '—']);
         }
         if (['replicating', 'switched', 'cleaning_up', 'completed', 'aborted'].includes(phase) && b.initial_copy_phase !== 'in-progress') {
@@ -449,10 +463,14 @@
       $('stepName').textContent = index >= 0 && index < keys.length
         ? `Step ${index + 1} of ${keys.length} · ${steps[current]}` : '';
       $('steps').innerHTML = keys.map((key, i) => {
-        const skipped = key === 'indexes' && i < index && data.index_rebuild?.failed;
-        const cls = i < index && !skipped ? 'done' : i === index && failed ? 'failed' : '';
+        if (key === 'indexes' && i < index && lastIndexCount !== 0) {
+          const missing = lastIndexCount > 0;
+          return `<li><span class="marker ${missing ? 'warning' : ''}">${missing ? alertIcon : '–'}</span>
+            ${missing ? 'Indexes incomplete' : 'Index status unknown'}</li>`;
+        }
+        const cls = i < index ? 'done' : i === index && failed ? 'failed' : '';
         return `<li class="${cls}" ${i === index ? 'aria-current="step"' : ''}>
-          <span class="marker">${skipped ? alertIcon : i < index ? check : cls === 'failed' ? '!' : i + 1}</span>${steps[key]}</li>`;
+          <span class="marker">${i < index ? check : cls === 'failed' ? '!' : i + 1}</span>${steps[key]}</li>`;
       }).join('');
     }
 
@@ -540,16 +558,26 @@
       </div>`;
     }
 
+    // Older servers may derive 100% from enrolled tables before any data lands.
+    // Even size estimates can reach 100% while Bucardo is still copying.
+    function copyEstimate(data) {
+      const copy = data.progress_signals?.byte_weighted;
+      if (copy?.estimate_mode === 'table_ratio_estimate') return null;
+      if (copy?.percent >= 100 && data.bucardo?.initial_copy_phase !== 'finished') return null;
+      return copy;
+    }
+
     function copyProgress(data) {
-      const { byte_weighted: copy = {}, table_phase: tables = {}, throughput_eta: speed, stall_detection: stall } = data.progress_signals || {};
+      const { table_phase: tables = {}, throughput_eta: speed, stall_detection: stall } = data.progress_signals || {};
+      const copy = copyEstimate(data);
       const stats = [];
-      if (tables.total_tables) stats.push(['Tables copied', `${tables.tables_completed} of ${tables.total_tables}`]);
-      if (speed && !stall?.stalled) stats.push(['Copy rate', bytes(speed.bytes_per_min) + '/min'],
+      if (copy && tables.total_tables && tables.tables_completed < tables.total_tables) stats.push(['Tables copied', `${tables.tables_completed} of ${tables.total_tables}`]);
+      if (copy && speed && !stall?.stalled) stats.push(['Copy rate', bytes(speed.bytes_per_min) + '/min'],
         ['Estimated time left', `${speed.eta_min_minutes}–${speed.eta_max_minutes} min`]);
-      const known = copy.total_bytes > 0;
+      const known = copy?.total_bytes > 0;
       return `<div class="panel">
-        ${meter('Estimated data copied', known ? copy.percent : null,
-          known ? bytes(copy.copied_bytes) + ' of ' + bytes(copy.total_bytes) : 'Waiting for size estimates')}
+        ${meter('Estimated data copied · public schema', known ? copy.percent : null,
+          known ? bytes(copy.copied_bytes) + ' of ' + bytes(copy.total_bytes) : 'Waiting for a reliable size estimate')}
         ${stats.length ? metrics(stats) : ''}
         ${tables.current_table ? `<div class="row muted">${spinner} Copying <code>${escapeHtml(tables.current_table)}</code></div>` : ''}
       </div>` + (stall?.stalled ? notice(`No progress detected for ${escapeHtml(stall.no_progress_minutes)} minutes. Check the <a href="#logs">Bucardo log</a> and Heroku database load.`) : '');
@@ -603,6 +631,19 @@
 
     function renderGuide(data) {
       const { phase, state, bucardo: b, rebuild_config: cfg = {}, index_rebuild: ir } = data;
+      // The registry is removed during cleanup. Keep the cutover snapshot when
+      // available and never turn missing data into a successful rebuild.
+      if (phase === 'replicating') {
+        lastIndexCount = data.cutover_readiness?.unbuilt_indexes ??
+          (ir ? ir.failed + (ir.pending || 0) + (ir.building || 0) : undefined);
+      } else if (['switched', 'cleaning_up', 'completed'].includes(phase)) {
+        lastIndexCount = data.unbuilt_indexes ?? lastIndexCount;
+      } else {
+        lastIndexCount = undefined;
+      }
+      const indexReminder = lastIndexCount > 0
+        ? notice('Some indexes were missing at cutover. Review the index rebuild log and recreate any missing indexes on PlanetScale.')
+        : '';
       const stage = (...args) => showStage(data, ...args);
       if (phase === 'waiting') {
         return stage('prepare', 'Prepare your migration',
@@ -674,7 +715,7 @@
       if (phase === 'switched') {
         return stage('app', 'Connect your app to PlanetScale',
           'Heroku writes are blocked. Confirm the final changes have reached PlanetScale, then update your app to restore writes.',
-          `<ol class="instructions">
+          indexReminder + `<ol class="instructions">
             <li><strong>Verify the migration</strong>
               <p>Run an optional check for pending changes, schema differences and row counts on a sample of tables.</p>
               <button class="small" id="verifyButton">Verify migration</button></li>
@@ -691,7 +732,7 @@
       }
       if (phase === 'completed') {
         return stage('complete', 'Migration complete', 'Your migration to PlanetScale is complete. Replication has stopped and the Heroku triggers have been removed.',
-          `<h2>What’s next</h2><ul>
+          indexReminder + `<h2>What’s next</h2><ul>
             <li>Monitor your application on PlanetScale.</li>
             <li>Remove the temporary migration app or virtual machine.</li>
             <li>Retire the Heroku Postgres add-on once you no longer need it.</li>
@@ -714,10 +755,21 @@
     }
 
     async function request(path, method = 'GET') {
-      const response = await fetch(path, { method, credentials: 'same-origin', cache: 'no-store' });
-      const data = await response.json();
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), method === 'POST' ? 60000 : staleAfter);
+      let response, data;
+      try {
+        response = await fetch(path, { method, signal: controller.signal, credentials: 'same-origin', cache: 'no-store' });
+        data = await response.json();
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (method === 'POST' && response.ok && typeof data.success !== 'boolean') {
+        throw new Error('Missing action result.');
+      }
       if (!response.ok || data.success === false) {
         const error = new Error(data.error || data.message || 'The migrator could not complete the request.');
+        error.rejected = data.success === false || (response.status >= 400 && response.status < 500);
         error.output = data.output;
         throw error;
       }
@@ -726,6 +778,7 @@
 
     function result(kind, title, text, output) {
       $('resultTitle').className = kind;
+      $('result').dataset.persist = String(kind === 'warning' && !!output);
       $('resultTitle').textContent = title;
       $('resultMessage').textContent = text;
       $('raw').hidden = !output;
@@ -736,6 +789,18 @@
     }
     $('dismiss').onclick = () => $('result').hidden = true;
 
+    function confirmationState(data) {
+      const checks = data?.cutover_readiness;
+      return JSON.stringify([data?.phase, data?.state, data?.started_at, data?.switched_at,
+        checks?.level, checks?.can_force, checks?.hard_blockers, checks?.soft_blockers]);
+    }
+
+    function markOffline() {
+      $('offline').hidden = false;
+      $('content').inert = true;
+      $('confirm').close();
+    }
+
     // Ignore a slow status response from before an action.
     let statusSequence = 0;
     async function refreshStatus() {
@@ -743,8 +808,10 @@
       try {
         const data = await request('/status');
         if (sequence !== statusSequence) return;
-        if (data.phase !== statusData?.phase || data.state !== statusData?.state ||
-            data.cutover_readiness?.level !== statusData?.cutover_readiness?.level) {
+        if (confirmationState(data) !== confirmationState(statusData)) {
+          if (data.phase !== statusData?.phase || data.state !== statusData?.state) {
+            if ($('result').dataset.persist !== 'true') $('result').hidden = true;
+          }
           $('confirm').close();
           if (data.phase !== 'switched') $('verify').close();
           if (data.phase !== statusData?.phase && (!statusData || view !== 'logs')) {
@@ -758,17 +825,18 @@
         $('offline').hidden = true;
         renderGuide(data);
         renderDetails(data);
+        updatePhaseLink();
       } catch (err) {
         if (sequence !== statusSequence) return;
         console.error(err);
-        $('offline').hidden = false;
-        $('confirm').close();
+        markOffline();
       }
       $('content').inert = busy || !$('offline').hidden;
       updateTime();
     }
 
     function updateTime() {
+      if (!busy && lastUpdate && Date.now() - lastUpdate >= staleAfter && $('offline').hidden) markOffline();
       const age = Math.floor((Date.now() - lastUpdate) / 1000);
       $('updated').textContent = !lastUpdate ? 'Connecting…' : age < 5 ? 'Updated just now' : `Updated ${age}s ago`;
     }
@@ -791,18 +859,22 @@
       if (!action) return;
       if (!confirmations[action]) return post(action, button);
       const [question, text, accept, danger] = confirmations[action];
+      const reviewed = action === 'switch-traffic?force=1'
+        ? '&reviewed=' + encodeURIComponent(JSON.stringify(statusData.cutover_readiness.soft_blockers))
+        : '';
       $('question').textContent = question;
       $('consequences').textContent = text;
       $('accept').textContent = accept;
       $('accept').className = danger ? 'danger' : 'primary';
       $('accept').onclick = () => {
         $('confirm').close();
-        post(action, button);
+        post(action + reviewed, button);
       };
       $('confirm').showModal();
     };
 
     async function post(action, button) {
+      updateTime();
       if (busy || !$('offline').hidden || !button.isConnected || button.disabled) return;
       busy = true;
       ++statusSequence;
@@ -819,7 +891,11 @@
           result('success', 'Index rebuild settings saved', `Using ${data.workers} parallel jobs.`);
         }
       } catch (err) {
-        result('error', original + ' failed', err.message, err.output);
+        if (err.rejected) {
+          result('error', original + ' failed', err.message, err.output);
+        } else {
+          result('warning', original + ' · response unavailable', 'The request may have succeeded. Check the current migration status before retrying.');
+        }
       } finally {
         button.textContent = original;
         await refreshStatus();
@@ -843,9 +919,21 @@
       output.textContent = 'Starting verification…';
       try {
         await request('/verify', 'POST');
+        let retries = 0;
         while (run === verification) {
-          const data = await request('/verify-output');
-          if (run !== verification) return;
+          let data;
+          try {
+            data = await request('/verify-output');
+            if (run !== verification) return;
+            if (retries) status.innerHTML = spinner + 'Running checks…';
+            retries = 0;
+          } catch (err) {
+            if (run !== verification) return;
+            if (err.rejected || ++retries > 3) throw err;
+            status.textContent = 'Connection interrupted. Retrying verification results…';
+            await new Promise(resolve => setTimeout(resolve, 2500));
+            continue;
+          }
           if (data.output) {
             output.textContent = data.output;
             output.scrollTop = output.scrollHeight;
