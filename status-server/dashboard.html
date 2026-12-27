@@ -1,2059 +1,924 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>PlanetScale Migration</title>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Heroku Migrator · PlanetScale</title>
   <style>
-    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-
+    :root {
+      color-scheme: light;
+      --bg: #fafafa;
+      --panel: #fff;
+      --text: #1a1a1a;
+      --body: #414141;
+      --muted: #616161;
+      --line: #e1e1e1;
+      --soft: #f1f1f1;
+      --border: #c1c1c1;
+      --button: #2b2b2b;
+      --blue: #0b6ec5;
+      --green: #08794e;
+      --amber: #976000;
+      --red: #c2273d;
+    }
+    :root.dark {
+      color-scheme: dark;
+      --bg: #111;
+      --panel: #1a1a1a;
+      --text: #fafafa;
+      --body: #c1c1c1;
+      --muted: #a1a1a1;
+      --line: #303030;
+      --soft: #242424;
+      --border: #414141;
+      --button: #fafafa;
+      --blue: #47b7f8;
+      --green: #4bd59a;
+      --amber: #ffbd50;
+      --red: #ff7887;
+    }
+    * { box-sizing: border-box; }
     body {
-      background: #111111;
-      color: #fafafa;
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-      font-size: 14px;
-      font-weight: 400;
-      line-height: 1.6;
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.55 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      letter-spacing: -.006em;
+      -webkit-font-smoothing: antialiased;
+      overflow-wrap: anywhere;
     }
-
-    a { color: #1e9de7; text-decoration: none; }
+    [hidden] { display: none !important; }
+    h1, h2, h3, p, pre, dl, dd, ol { margin: 0; }
+    h1 { font-size: 28px; line-height: 1.25; letter-spacing: -.035em; }
+    h2 { font-size: 16px; letter-spacing: -.018em; }
+    h3 { font-size: 14px; }
+    h1, h2, h3, strong, button { font-weight: 600; }
+    p, dd { color: var(--body); }
+    p strong { color: var(--text); }
+    a { color: var(--blue); text-decoration: none; }
     a:hover { text-decoration: underline; }
-
-    .container {
-      max-width: 800px;
-      margin: 0 auto;
-      padding: 32px 16px;
-    }
-
-    /* Header */
-    .header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 24px;
-    }
-    .header-left { display: flex; align-items: center; gap: 10px; }
-    .header-left svg { flex-shrink: 0; }
-    .header h1 { font-size: 20px; font-weight: 600; }
-    .header-right { display: flex; align-items: center; gap: 16px; }
-    .last-updated { font-size: 12px; color: #616161; }
-    .help-link { font-size: 12px; color: #a1a1a1; }
-    .help-link:hover { color: #1e9de7; }
-
-    /* Cards */
-    .card {
-      background: #1a1a1a;
-      border: 1px solid #2b2b2b;
-      border-radius: 8px;
-      padding: 24px;
-      margin-bottom: 16px;
-    }
-    .card-title {
-      font-weight: 600;
-      margin-bottom: 16px;
-      color: #a1a1a1;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-      font-size: 12px;
-    }
-    .compact-card { padding: 16px 20px; }
-
-    /* Current action banner */
-    .next-action {
-      border-left: 3px solid #2b2b2b;
-      padding-left: 18px;
-    }
-    .next-action.next-blue { border-left-color: #1e9de7; }
-    .next-action.next-green { border-left-color: #27b648; }
-    .next-action.next-yellow { border-left-color: #a78103; }
-    .next-action.next-orange { border-left-color: #f35815; }
-    .next-action.next-red { border-left-color: #ff455d; }
-    .next-action-main {
-      color: #fafafa;
-      font-size: 15px;
-      font-weight: 600;
-      margin-bottom: 4px;
-    }
-    .next-action-sub {
-      color: #a1a1a1;
-      font-size: 13px;
-    }
-
-    /* In-page action feedback */
-    .action-result {
-      border-left: 3px solid #2b2b2b;
-      display: none;
-    }
-    .action-result.show { display: block; }
-    .action-result.success { border-left-color: #27b648; }
-    .action-result.warning { border-left-color: #a78103; }
-    .action-result.error { border-left-color: #ff455d; }
-    .action-result-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      margin-bottom: 8px;
-    }
-    .action-result-title {
-      color: #fafafa;
-      font-weight: 600;
-      font-size: 14px;
-    }
-    .action-result-body {
-      color: #a1a1a1;
-      font-size: 13px;
-      line-height: 1.6;
-    }
-    .action-raw {
-      margin-top: 10px;
-    }
-    .action-raw summary {
-      cursor: pointer;
-      color: #a1a1a1;
-      font-size: 12px;
-    }
-    .action-raw pre {
-      margin-top: 8px;
-      max-height: 180px;
-      overflow: auto;
-      background: #111111;
-      border: 1px solid #2b2b2b;
+    svg { flex-shrink: 0; vertical-align: middle; }
+    code, pre { font: 12px/1.65 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    code { background: var(--soft); border-radius: 4px; padding: 2px 4px; }
+    pre { white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; }
+    button, input, select { font: inherit; color: inherit; margin: 0; }
+    button, select, input[type=number] {
+      border: 1px solid var(--line);
       border-radius: 6px;
-      padding: 10px;
-      color: #d1d1d1;
-      font-family: 'Roboto Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-      font-size: 11px;
-      white-space: pre-wrap;
-      word-break: break-word;
+      background: var(--panel);
+      min-height: 34px;
+      padding: 5px 14px;
     }
-
-    /* Card actions */
-    .card-actions {
-      margin-top: 14px;
-      display: flex;
-      justify-content: flex-end;
+    button, select, summary, label { cursor: pointer; }
+    button { font-weight: 550; }
+    button:enabled:hover, select:hover { background: var(--soft); border-color: var(--border); }
+    button.primary { background: var(--button); border-color: transparent; color: var(--bg); }
+    button.primary:enabled:hover { background: var(--text); }
+    button:disabled { cursor: not-allowed; opacity: .45; }
+    button.danger { color: var(--red); }
+    button.danger:enabled:hover { border-color: var(--red); }
+    button.small { font-size: 13px; min-height: 30px; padding: 4px 10px; }
+    input[type=number] { width: 78px; padding: 4px 8px; border-color: var(--border); }
+    input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--blue); cursor: pointer; flex: none; }
+    :focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+    .muted, small { color: var(--muted); font-size: 13px; }
+    nav, .row, .actions, .between { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .between { justify-content: space-between; }
+    .stack > * + * { margin-top: 24px; }
+    .stack > h1 + p, .stack > h2 + *, .stack > p + p, h3 + p { margin-top: 8px; }
+    .wrap { width: min(100% - 80px, 1000px); margin-inline: auto; }
+    header { border-bottom: 1px solid var(--line); background: var(--panel); }
+    .top { min-height: 72px; }
+    .brand { font-weight: 550; letter-spacing: -.015em; font-size: 15px; flex-wrap: nowrap; }
+    .wordmark { font-size: 19px; font-weight: 600; letter-spacing: -.045em; }
+    .slash { font-size: 20px; font-weight: 400; color: var(--border); margin: 0 4px; }
+    .links { gap: 24px; }
+    .links a, nav a { color: var(--muted); font-weight: 500; }
+    .links a:hover, nav a:hover { color: var(--text); text-decoration: none; }
+    #theme { padding: 6px; display: grid; place-items: center; min-height: 0; border-radius: 50%; }
+    .dark #moon, :root:not(.dark) #sun { display: none; }
+    nav { gap: 24px; }
+    nav a { padding: 12px 2px; margin-bottom: -1px; border-bottom: 2px solid transparent; }
+    nav a[aria-current] { color: var(--blue); border-color: currentColor; }
+    #updated { font-variant-numeric: tabular-nums; font-size: 12px; }
+    main { padding-block: 52px 72px; }
+    #migration { display: grid; grid-template-columns: 224px minmax(0, 1fr); gap: 64px; }
+    #guide { max-width: 664px; }
+    aside { padding-top: 6px; }
+    aside h2 { font-size: 14px; letter-spacing: -.008em; margin-bottom: 20px; }
+    #steps { list-style: none; padding: 0; }
+    #steps li { display: flex; gap: 12px; color: var(--muted); align-items: center; position: relative; }
+    #steps li + li { margin-top: 24px; }
+    #steps li + li::before {
+      content: ""; height: 24px; width: 1px; background: var(--line); position: absolute; left: 11px; bottom: 100%;
     }
-
-    /* Guide card */
-    .guide-card {
-      padding: 24px 24px 24px 27px;
-      border-left: 3px solid #2b2b2b;
+    .marker {
+      width: 24px; height: 24px; flex: none; border-radius: 50%; border: 1px solid var(--line);
+      display: grid; place-items: center; font-size: 12px; font-weight: 500; background: var(--panel);
     }
-    .guide-card.accent-blue { border-left-color: #1e9de7; }
-    .guide-card.accent-green { border-left-color: #27b648; }
-    .guide-card.accent-yellow { border-left-color: #a78103; }
-    .guide-card.accent-orange { border-left-color: #f35815; }
-    .guide-card.accent-red { border-left-color: #ff455d; }
-
-    .guide-step {
-      font-size: 12px;
-      font-weight: 500;
-      color: #a1a1a1;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-      margin-bottom: 8px;
-    }
-    .guide-body {
-      font-size: 14px;
-      color: #a1a1a1;
-      line-height: 1.7;
-    }
-    .guide-body p { margin-bottom: 12px; }
-    .guide-body p:last-child { margin-bottom: 0; }
-
-    /* Checklist in guide */
-    .guide-checklist {
-      list-style: none;
-      margin: 16px 0;
-      padding: 0;
-    }
-    .guide-checklist li {
-      display: flex;
-      gap: 12px;
-      margin-bottom: 14px;
-      align-items: flex-start;
-    }
-    .guide-checklist li:last-child { margin-bottom: 0; }
-    .step-num {
-      width: 22px;
-      height: 22px;
-      border: 1px solid #2b2b2b;
-      border-radius: 50%;
-      font-size: 11px;
-      font-weight: 600;
-      color: #a1a1a1;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-      margin-top: 1px;
-    }
-    .step-text {
-      font-size: 14px;
-      color: #fafafa;
-      line-height: 1.6;
-    }
-
-    /* Inline code in guide */
-    .guide-body code, .step-text code {
-      background: #111111;
-      padding: 2px 6px;
-      border-radius: 4px;
-      font-family: 'Roboto Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-      font-size: 12px;
-      color: #a1a1a1;
-    }
-
-    /* Code block in guide */
-    .guide-code {
-      background: #111111;
-      border: 1px solid #2b2b2b;
-      border-radius: 6px;
-      padding: 12px 16px;
-      margin: 12px 0;
-      font-family: 'Roboto Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-      font-size: 12px;
-      color: #a1a1a1;
-      overflow-x: auto;
-      white-space: pre-wrap;
-      word-break: break-all;
-    }
-
-    /* Callout in guide */
-    .guide-callout {
-      border-left: 3px solid #a78103;
-      background: rgba(167, 129, 3, 0.08);
-      padding: 12px 16px;
-      border-radius: 0 6px 6px 0;
-      margin: 16px 0;
-      font-size: 13px;
-      line-height: 1.6;
-      color: #a1a1a1;
-    }
-    .guide-callout-info {
-      border-left-color: #1e9de7;
-      background: rgba(30, 157, 231, 0.08);
-    }
-    .guide-callout-error {
-      border-left-color: #e74c3c;
-      background: rgba(231, 76, 60, 0.08);
-    }
-    .guide-callout-success {
-      border-left-color: #27ae60;
-      background: rgba(39, 174, 96, 0.08);
-    }
-    .preflight-table-list {
-      font-family: 'SF Mono', 'Menlo', monospace;
-      font-size: 12px;
-      margin: 8px 0 4px;
-      padding: 0;
-      list-style: none;
-    }
-    .preflight-table-list li {
-      padding: 3px 0;
-      color: #e0e0e0;
-    }
-    .preflight-table-list li::before {
-      content: '\2022 ';
-      color: #e74c3c;
-    }
-
-    /* Guide actions (buttons within guide) */
-    .guide-actions {
-      display: flex;
-      gap: 8px;
-      flex-wrap: wrap;
-      margin-top: 20px;
-    }
-
-    /* Badges */
-    .badge {
-      display: inline-block;
-      border-radius: 9999px;
-      padding: 4px 12px;
-      font-size: 12px;
-      font-weight: 500;
-    }
-    .badge-blue { background: #0a1a2a; color: #1e9de7; }
-    .badge-green { background: #0a2a12; color: #27b648; }
-    .badge-yellow { background: #2a2208; color: #a78103; }
-    .badge-orange { background: #2a1608; color: #f35815; }
-    .badge-red { background: #2a0a10; color: #ff455d; }
-    .badge-gray { background: #1a1a1a; color: #616161; }
-
-    /* Key-value pairs */
-    .kv-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 16px;
-    }
-    .kv-label {
-      color: #a1a1a1;
-      font-size: 12px;
-      font-weight: 500;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-      margin-bottom: 4px;
-    }
-    .kv-value {
-      color: #fafafa;
-      font-size: 14px;
-    }
-
-    /* Buttons */
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      border-radius: 6px;
-      padding: 8px 16px;
-      font-size: 14px;
-      font-weight: 500;
-      font-family: inherit;
-      cursor: pointer;
-      transition: background 0.15s, opacity 0.15s;
-      border: none;
-    }
-    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
-    .btn-primary { background: #fafafa; color: #111111; }
-    .btn-primary:hover:not(:disabled) { background: #e1e1e1; }
-    .btn-secondary { background: transparent; color: #fafafa; border: 1px solid #2b2b2b; }
-    .btn-secondary:hover:not(:disabled) { background: #1a1a1a; }
-    .btn-danger { background: transparent; color: #ff455d; border: 1px solid #ff455d; }
-    .btn-danger:hover:not(:disabled) { background: #2a0a10; }
-    .btn-sm { padding: 6px 12px; font-size: 12px; }
-    /* Highlight the Apply button when the parallel-jobs field has an unsaved edit. */
-    .rebuild-apply-dirty { box-shadow: 0 0 0 2px #ffb454; animation: rebuild-apply-pulse 1.4s ease-in-out infinite; }
-    @keyframes rebuild-apply-pulse { 0%, 100% { box-shadow: 0 0 0 2px rgba(255,180,84,0.55); } 50% { box-shadow: 0 0 0 4px rgba(255,180,84,0.9); } }
-
-    /* Tables */
-    table { width: 100%; border-collapse: collapse; }
-    th {
-      color: #a1a1a1;
-      font-weight: 500;
-      text-align: left;
-      padding: 8px 12px;
-      border-bottom: 1px solid #2b2b2b;
-      font-size: 12px;
-    }
-    td {
-      padding: 8px 12px;
-      border-bottom: 1px solid #2b2b2b;
-    }
-    .text-green { color: #27b648; }
-    .text-red { color: #ff455d; }
-    .text-secondary { color: #a1a1a1; }
-    .text-muted { color: #616161; }
-    .error-text { color: #ff455d; }
-
-    /* Mono */
-    .mono {
-      font-family: 'Roboto Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-      font-size: 12px;
-    }
-
-    /* Collapsible */
-    .collapsible-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      cursor: default;
-      user-select: none;
-    }
-    .collapsible-header .arrow {
-      transition: transform 0.2s;
-      color: #616161;
-      font-size: 12px;
-    }
-    .collapsible-header.open .arrow { transform: rotate(90deg); }
-    .collapsible-body { display: block; margin-top: 16px; }
-    .collapsible-body.open { display: block; }
-
-    /* Log blocks */
-    .log-block {
-      background: #111111;
-      border: 1px solid #2b2b2b;
-      border-radius: 6px;
-      padding: 16px;
-      margin-bottom: 0;
-      max-height: 380px;
-      overflow-y: auto;
-      white-space: pre-wrap;
-      word-break: break-all;
-      font-family: 'Roboto Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-      font-size: 12px;
-      color: #d1d1d1;
-      line-height: 1.5;
-    }
-    .log-grid {
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 12px;
-    }
-    .log-panel {
-      border: 1px solid #2b2b2b;
-      border-radius: 6px;
-      padding: 10px;
-      background: #141414;
-    }
-    .log-panel .log-label {
-      margin-bottom: 8px;
-    }
-    .logs-toolbar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      margin-bottom: 12px;
-      flex-wrap: wrap;
-    }
-    .logs-meta {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      color: #a1a1a1;
-      font-size: 12px;
-    }
-    .logs-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: #27b648;
-      flex-shrink: 0;
-    }
-    .logs-updated {
-      color: #616161;
-      font-size: 12px;
-    }
-    .log-label {
-      font-size: 12px;
-      font-weight: 500;
-      color: #616161;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
-      margin-bottom: 6px;
-    }
-
-    /* Simple spinner (for buttons) */
+    #steps .done .marker { border-color: var(--green); color: var(--green); }
+    #steps [aria-current] { color: var(--blue); font-weight: 600; }
+    #steps [aria-current] .marker { background: var(--blue); color: var(--bg); border-color: transparent; }
+    #steps .failed[aria-current] { color: var(--red); }
+    #steps .failed .marker { background: var(--red); }
+    .intro { font-size: 16px; line-height: 1.55; margin-top: 12px; letter-spacing: -.012em; }
+    #content { margin-top: 28px; }
+    .panel { border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
+    .panel > * { padding: 16px 20px; }
+    .panel > * + * { border-top: 1px solid var(--line); }
+    .check, .notice { display: flex; align-items: flex-start; gap: 12px; }
+    .check > :first-child, .notice > svg { margin-top: 3px; flex: none; }
+    .check small { display: block; margin-top: 3px; }
+    .check > div { flex: 1; min-width: 0; }
+    .check:has(input):hover { background: var(--bg); }
+    .check:last-child { border-radius: 0 0 9px 9px; }
+    .success { color: var(--green); }
+    .warning { color: var(--amber); }
+    .error { color: var(--red); }
+    .notice { color: var(--body); }
+    .notice svg { color: var(--amber); }
+    .notice.error svg, .notice.error strong { color: var(--red); }
+    .notice li, .check li { margin-top: 4px; }
+    ul { padding-left: 20px; margin-block: 8px; }
+    details { color: var(--body); }
+    summary { color: var(--text); font-weight: 500; }
+    details > :not(summary) { margin-top: 12px; }
+    .actions { padding-top: 24px; border-top: 1px solid var(--line); gap: 12px; }
+    .actions > .danger:last-child:not(:only-child) { margin-left: auto; }
     .spinner {
-      display: inline-block;
-      width: 14px;
-      height: 14px;
-      border: 2px solid #2b2b2b;
-      border-top-color: #fafafa;
-      border-radius: 50%;
-      animation: spin 0.6s linear infinite;
+      display: inline-block; width: 16px; height: 16px; flex: none; border-radius: 50%;
+      border: 2px solid var(--line); border-top-color: var(--blue); animation: spin 1s linear infinite;
     }
-    .spinner-dark { border-top-color: #111111; }
     @keyframes spin { to { transform: rotate(360deg); } }
-
-    /* PlanetScale spinner (for guide states) */
-    .ps-spinner {
-      flex-shrink: 0;
-      animation: ps-spin 1.33s linear infinite;
+    @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+    .meter { margin-block: 14px; height: 6px; border-radius: 8px; overflow: hidden; background: var(--soft); }
+    .meter div { background: var(--blue); height: 100%; }
+    .meter.complete div { background: var(--green); }
+    .metrics { display: flex; gap: 20px; flex-wrap: wrap; }
+    .metrics > div { flex: 1 1 120px; }
+    dt { color: var(--muted); font-size: 13px; }
+    dd { margin-top: 4px; font-variant-numeric: tabular-nums; color: var(--text); font-weight: 500; }
+    .metrics dd { font-size: 16px; }
+    .instructions { padding-left: 20px; }
+    .instructions li { padding-left: 6px; }
+    .instructions li + li { margin-top: 20px; }
+    .instructions li::marker { font-weight: 600; color: var(--muted); }
+    .instructions pre, .output { padding: 14px 16px; margin-top: 12px; max-height: 240px; }
+    .instructions button { margin-top: 12px; }
+    .details-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 20px 32px; padding: 20px; }
+    .wide { grid-column: 1 / -1; }
+    #logs pre { padding: 20px; height: clamp(280px, 56vh, 720px); }
+    #logs label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+    #logs .row { gap: 16px; }
+    #logTime { padding: 12px 20px; }
+    #result, #offline { margin-bottom: 24px; padding: 16px 20px; }
+    #result > * { padding: 0; border: none; }
+    #result > * + * { margin-top: 8px; }
+    #result pre { padding: 12px; background: var(--bg); }
+    #tables details { margin-top: 8px; font-size: 13px; }
+    #workers ~ small { display: block; }
+    #progress > .notice { margin-top: 16px; }
+    #progress:empty { display: none; }
+    dialog { width: min(460px, 92%); background: var(--panel); color: var(--text); padding: 24px; border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 16px 48px #0002; }
+    dialog::backdrop { background: rgb(0 0 0 / .4); }
+    dialog h2 { font-size: 20px; }
+    dialog .actions { justify-content: end; padding-top: 0; border: 0; }
+    #verify { width: min(820px, 94%); }
+    #verifyOutput { max-height: 54vh; background: var(--bg); white-space: pre; }
+    @media (max-width: 900px) {
+      .wrap { width: calc(100% - 48px); }
+      #migration { grid-template-columns: 176px minmax(0,1fr); gap: 32px; }
+      .details-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
     }
-    @keyframes ps-spin { 100% { transform: rotate(360deg); } }
-    .ps-spinner .ps-spinner-line {
-      animation: ps-dash 4s ease-in-out infinite;
+    @media (max-width: 720px) {
+      .wrap { width: calc(100% - 40px); }
+      .top { min-height: 60px; }
+      .wordmark, .slash, .links a:first-child, aside:has(#stepName:empty) { display: none; }
+      .actions button { min-height: 40px; }
+      .links { gap: 12px; font-size: 13px; }
+      nav { gap: 16px; }
+      main { padding-block: 28px 48px; }
+      #migration { display: flex; flex-direction: column; gap: 20px; }
+      aside { padding: 0; }
+      aside h2 { font-size: 13px; color: var(--blue); margin: 0; }
+      #steps { display: none; }
+      h1 { font-size: 24px; }
+      .intro { font-size: 15px; }
+      #content { margin-top: 20px; }
+      .panel > * { padding: 14px; }
+      .actions, .metrics { gap: 8px; }
+      .metrics > div { flex-basis: 100px; }
+      .actions > .danger:last-child:not(:only-child) { margin-left: 0; }
+      .details-grid { gap: 16px; }
+      .stack > * + * { margin-top: 20px; }
+      #logs .between { gap: 14px; }
+      dialog { padding: 20px; }
     }
-    @keyframes ps-dash {
-      75%, 100% { stroke-dasharray: .5, 1; stroke-dashoffset: -.8; }
+    @media (max-width: 480px) {
+      .metrics { display: grid; gap: 10px; }
+      .metrics > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+      .metrics dd { margin: 0; font-size: 14px; text-align: right; }
+      .actions button { width: 100%; }
+      .actions { flex-direction: column; }
     }
-
-    /* Green sync pulse dot */
-    .sync-dot {
-      width: 10px;
-      height: 10px;
-      background: #27b648;
-      border-radius: 50%;
-      flex-shrink: 0;
-      position: relative;
+    @media (max-width: 360px) {
+      #updated { font-size: 11px; }
+      nav { gap: 10px; }
     }
-    .sync-dot::before {
-      content: '';
-      position: absolute;
-      inset: 0;
-      border-radius: 50%;
-      background: #27b648;
-      animation: sync-ping 2s cubic-bezier(0, 0, 0.2, 1) infinite;
-    }
-    @keyframes sync-ping {
-      0% { transform: scale(1); opacity: 0.6; }
-      100% { transform: scale(2.5); opacity: 0; }
-    }
-
-    /* Guide title with indicator */
-    .guide-title {
-      font-size: 18px;
-      font-weight: 600;
-      color: #fafafa;
-      margin-bottom: 12px;
-      align-items: center;
-    }
-
-    /* Row update flash animation */
-    @keyframes row-flash {
-      0% { background: rgba(30, 157, 231, 0.15); }
-      100% { background: transparent; }
-    }
-    tr.row-updated {
-      animation: row-flash 1s ease-out;
-    }
-
-    /* Modal overlay */
-    .modal-overlay {
-      display: none;
-      position: fixed;
-      inset: 0;
-      background: rgba(0,0,0,0.7);
-      z-index: 1000;
-      align-items: center;
-      justify-content: center;
-    }
-    .modal-overlay.open { display: flex; }
-    .modal {
-      background: #1a1a1a;
-      border: 1px solid #2b2b2b;
-      border-radius: 8px;
-      padding: 24px;
-      max-width: 480px;
-      width: 90%;
-    }
-    .modal h3 { font-size: 16px; font-weight: 600; margin-bottom: 8px; }
-    .modal p { color: #a1a1a1; font-size: 14px; margin-bottom: 20px; line-height: 1.6; }
-    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
-
-    /* Help footer */
-    .help-footer {
-      text-align: center;
-      color: #616161;
-      font-size: 13px;
-      padding: 24px 0;
-    }
+    @media (min-width: 721px) { #stepName { display: none; } }
+    @media (max-width: 720px) { #stepsTitle { display: none; } }
   </style>
 </head>
 <body>
-  <div class="container">
-
-    <!-- Header -->
-    <div class="header">
-      <div class="header-left">
-        <svg width="24" height="24" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
-          <path d="M-0.0981445 16C-0.0981438 7.16344 7.0653 -7.52254e-07 15.9019 0C22.399 5.67998e-07 27.9917 3.87258 30.4975 9.43544L9.3373 30.5956C8.42926 30.1866 7.56625 29.6953 6.75778 29.1313L19.8891 16H15.9019L4.58815 27.3137C1.69272 24.4183 -0.0981449 20.4183 -0.0981445 16Z" fill="currentColor"/>
-          <path d="M31.9019 16.0055L15.9074 32C24.7396 31.997 31.8989 24.8377 31.9019 16.0055Z" fill="currentColor"/>
-        </svg>
-        <h1>PlanetScale Migration</h1>
-      </div>
-      <div class="header-right">
-        <a href="https://planetscale.com/contact" target="_blank" class="help-link">Need help?</a>
-        <span id="lastUpdated" class="last-updated"></span>
-      </div>
-    </div>
-
-    <!-- Current Action Banner -->
-    <div class="card compact-card next-action next-blue" id="nextActionCard">
-      <div class="card-title" style="margin-bottom:8px;">Current Action</div>
-      <div class="next-action-main" id="nextActionMain">Loading migration status...</div>
-      <div class="next-action-sub" id="nextActionSub">Checking current phase and recommended next step.</div>
-    </div>
-
-    <!-- Guide Card -->
-    <div class="card guide-card" id="guideCard">
-      <div class="guide-step" id="guideStep">--</div>
-      <h2 class="guide-title"><span id="guideIndicator"></span><span id="guideTitle">Loading...</span></h2>
-      <div class="guide-body" id="guideBody"></div>
-    </div>
-
-    <!-- Action Result -->
-    <div class="card action-result" id="actionResultCard">
-      <div class="action-result-header">
-        <div class="action-result-title" id="actionResultTitle">Action result</div>
-        <button class="btn btn-secondary btn-sm" onclick="dismissActionResult()">Dismiss</button>
-      </div>
-      <div class="action-result-body" id="actionResultBody"></div>
-      <div id="actionResultRawWrap" style="display:none;">
-        <details class="action-raw">
-          <summary>View raw output</summary>
-          <pre id="actionResultRaw"></pre>
-        </details>
-      </div>
-    </div>
-
-    <!-- Details Card (simplified status) -->
-    <div class="card">
-      <div class="collapsible-header">
-        <div class="card-title" style="margin-bottom:0;">Details</div>
-      </div>
-      <div class="collapsible-body">
-        <div class="kv-grid" style="margin-top:4px;">
-          <div>
-            <div class="kv-label">Phase</div>
-            <div class="kv-value"><span id="statusPhase" class="badge badge-gray">--</span></div>
-          </div>
-          <div>
-            <div class="kv-label">State</div>
-            <div class="kv-value" id="statusState">--</div>
-          </div>
-          <div id="statusReadinessItem">
-            <div class="kv-label">Cutover Readiness</div>
-            <div class="kv-value"><span id="statusReadiness" class="badge badge-gray">--</span></div>
-          </div>
-          <div>
-            <div class="kv-label">Started At</div>
-            <div class="kv-value" id="statusStarted">--</div>
-          </div>
-          <div id="switchedAtItem" style="display:none;">
-            <div class="kv-label">Switched At</div>
-            <div class="kv-value" id="statusSwitched">--</div>
-          </div>
-          <div id="completedAtItem" style="display:none;">
-            <div class="kv-label">Completed At</div>
-            <div class="kv-value" id="statusCompleted">--</div>
-          </div>
+  <header>
+    <div class="wrap">
+      <div class="top between">
+        <div class="brand row">
+          <svg width="26" height="26" viewBox="0 0 40 40" aria-label="PlanetScale" role="img">
+            <path fill="currentColor" d="M0 20C0 8.954 8.954 0 20 0c8.121 0 15.112 4.84 18.245 11.794l-26.45 26.45a20 20 0 0 1-3.225-1.83L24.984 20H20L5.858 34.142A19.94 19.94 0 0 1 0 20M39.999 20.007 20.006 40c11.04-.004 19.99-8.953 19.993-19.993"/>
+          </svg>
+          <span class="wordmark" aria-hidden="true">PlanetScale</span>
+          <span class="slash" aria-hidden="true">/</span> Heroku Migrator
         </div>
-        <div id="statusError" style="display:none; margin-top: 16px;">
-          <div class="kv-label">Error</div>
-          <div class="kv-value error-text" id="statusErrorText"></div>
-        </div>
-
-        <!-- Bucardo Details (nested inside Details) -->
-        <div style="margin-top: 20px;">
-          <div class="kv-label" style="margin-bottom: 12px;">Bucardo Replication</div>
-          <div id="bucardoLoading" class="text-muted">Waiting for data...</div>
-          <div id="bucardoDetails" style="display:none;">
-            <div class="kv-grid">
-              <div>
-                <div class="kv-label">Status</div>
-                <div class="kv-value" id="bucardoActive">--</div>
-              </div>
-              <div>
-                <div class="kv-label">Current State</div>
-                <div class="kv-value" id="bucardoState">--</div>
-              </div>
-              <div id="bucardoCopyItem">
-                <div class="kv-label">Initial Copy</div>
-                <div class="kv-value" id="bucardoCopy">--</div>
-              </div>
-              <div id="bucardoTablesItem">
-                <div class="kv-label">Tables in Sync</div>
-                <div class="kv-value" id="bucardoTables">--</div>
-              </div>
-              <div id="bucardoInsertedItem">
-                <div class="kv-label">Rows Inserted (Last Sync)</div>
-                <div class="kv-value" id="bucardoInserted">--</div>
-              </div>
-              <div id="bucardoDeletedItem">
-                <div class="kv-label">Rows Deleted (Last Sync)</div>
-                <div class="kv-value" id="bucardoDeleted">--</div>
-              </div>
-              <div id="bucardoCopiedBytesItem">
-                <div class="kv-label">Data Copied (Estimated)</div>
-                <div class="kv-value" id="bucardoCopiedBytes">--</div>
-              </div>
-              <div id="bucardoCopyPercentItem">
-                <div class="kv-label">Copy Progress</div>
-                <div class="kv-value" id="bucardoCopyPercent">--</div>
-              </div>
-              <div id="bucardoLastGoodItem" style="grid-column: 1 / -1;">
-                <div class="kv-label">Last Good Sync</div>
-                <div class="kv-value mono" id="bucardoLastGood">--</div>
-              </div>
-              <div id="bucardoDelayItem">
-                <div class="kv-label">Replication Delay</div>
-                <div class="kv-value" id="bucardoDelay">--</div>
-              </div>
-              <div id="bucardoBacklogTrendItem">
-                <div class="kv-label">Backlog Trend</div>
-                <div class="kv-value" id="bucardoBacklogTrend">--</div>
-              </div>
-              <div id="bucardoLagHealthItem">
-                <div class="kv-label">Lag Health</div>
-                <div class="kv-value" id="bucardoLagHealth">--</div>
-              </div>
-              <div id="bucardoLagBlockerItem">
-                <div class="kv-label">Lag Blocker</div>
-                <div class="kv-value mono" id="bucardoLagBlocker">--</div>
-              </div>
-            </div>
-            <div id="bucardoError" style="display:none; margin-top: 16px;">
-              <div class="kv-label">Last Error</div>
-              <div class="kv-value error-text" id="bucardoErrorText"></div>
-            </div>
-            <div class="card-actions">
-              <button class="btn btn-secondary btn-sm" onclick="exportDiagnostics()">Export Diagnostics JSON</button>
-            </div>
-          </div>
+        <div class="links row">
+          <a href="https://planetscale.com/contact" target="_blank" rel="noopener">Contact support</a>
+          <a href="https://planetscale.com/docs/postgres/imports/heroku" target="_blank" rel="noopener">Guide
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="M4 12 12 4M4 4h8v8"/></svg>
+          </a>
+          <button id="theme" aria-label="Toggle color theme" title="Toggle color theme">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+              <path id="moon" d="M14 9A6.2 6.2 0 1 1 7 2a5.2 5.2 0 0 0 7 7Z"/>
+              <g id="sun"><circle cx="8" cy="8" r="3"/><path d="M8 0v3m0 10v3M0 8h3m10 0h3M2 2l2 2m8 8 2 2M2 14l2-2m8-8 2-2"/></g>
+            </svg>
+          </button>
         </div>
       </div>
-    </div>
-
-    <!-- Logs Card -->
-    <div class="card">
-      <div class="card-title" style="margin-bottom:0;">Live Logs</div>
-      <div class="logs-toolbar">
-        <div class="logs-meta">
-          <span class="logs-dot"></span>
-          <span id="logsAutoState">Auto refresh on</span>
-          <span class="logs-updated" id="logsLastUpdated">never</span>
-        </div>
-        <div style="display:flex; gap:8px;">
-          <button class="btn btn-secondary btn-sm" id="logsAutoBtn" onclick="toggleLogsAutoRefresh()">Pause Auto Refresh</button>
-          <button class="btn btn-secondary btn-sm" onclick="refreshLogs(true)">Refresh Now</button>
-        </div>
+      <div class="between">
+        <nav aria-label="Dashboard">
+          <a href="#migration">Migration</a>
+          <a href="#details">Details</a>
+          <a href="#logs">Logs</a>
+        </nav>
+        <span class="muted" id="updated">Connecting…</span>
       </div>
-      <div id="logsBody">
-        <div class="log-grid">
-          <div class="log-panel">
-            <div class="log-label">Setup Log</div>
-            <div class="log-block" id="setupLog">No logs loaded.</div>
+    </div>
+  </header>
+  <main class="wrap">
+    <div id="offline" hidden class="panel error" role="alert">Status unavailable. Retrying automatically…</div>
+    <div id="result" hidden class="panel" role="status">
+      <div class="between"><strong id="resultTitle"></strong><button class="small" id="dismiss">Dismiss</button></div>
+      <p id="resultMessage"></p>
+      <details id="raw"><summary>View output</summary><pre class="output"></pre></details>
+    </div>
+    <section id="migration">
+      <aside>
+        <h2 id="stepsTitle">Migration steps</h2>
+        <h2 id="stepName"></h2>
+        <ol id="steps"></ol>
+      </aside>
+      <div id="guide">
+        <h1 id="headline" aria-live="polite">Loading migration…</h1>
+        <p class="intro" id="intro"></p>
+        <div id="content" class="stack"></div>
+      </div>
+    </section>
+    <section id="details" class="stack" hidden>
+      <div class="between">
+        <h1>Migration details</h1>
+        <button id="export">Export diagnostics</button>
+      </div>
+      <div id="metrics" class="stack"></div>
+    </section>
+    <section id="logs" class="stack" hidden>
+      <h1>Live logs</h1>
+      <div class="panel">
+        <div class="between">
+          <select id="source" aria-label="Log source">
+            <option value="setup">Setup</option>
+            <option value="bucardo">Bucardo</option>
+            <option value="rebuild">Index rebuild</option>
+          </select>
+          <div class="row">
+            <label><input type="checkbox" id="auto" checked>Auto-refresh</label>
+            <button class="small" id="refresh">Refresh now</button>
           </div>
-          <div class="log-panel">
-            <div class="log-label">Bucardo Log</div>
-            <div class="log-block" id="bucardoLog">No logs loaded.</div>
-          </div>
         </div>
+        <pre id="log" tabindex="0">Loading logs…</pre>
+        <div class="muted" id="logTime"></div>
       </div>
+    </section>
+  </main>
+  <dialog id="confirm" class="stack" aria-labelledby="question" aria-describedby="consequences">
+    <h2 id="question"></h2>
+    <p id="consequences"></p>
+    <div class="actions">
+      <button id="cancel" autofocus>Cancel</button>
+      <button id="accept"></button>
     </div>
-
-    <!-- Help Footer -->
-    <div class="help-footer">
-      Need assistance with your migration? <a href="https://planetscale.com/contact" target="_blank">Talk to our team</a>
+  </dialog>
+  <dialog id="verify" class="stack" aria-labelledby="verifyTitle">
+    <h2 id="verifyTitle">Migration verification</h2>
+    <p id="verifyStatus" role="status"></p>
+    <pre id="verifyOutput" class="output panel" tabindex="0"></pre>
+    <div class="actions">
+      <button id="rerun">Run again</button>
+      <button id="closeVerify" class="primary" autofocus>Close</button>
     </div>
-
-  </div>
-
-  <!-- Confirmation Modal -->
-  <div class="modal-overlay" id="confirmModal">
-    <div class="modal">
-      <h3 id="modalTitle">Confirm</h3>
-      <p id="modalDesc">Are you sure?</p>
-      <div class="modal-actions">
-        <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
-        <button class="btn" id="modalConfirmBtn" onclick="modalConfirmAction()">Confirm</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Verification Output Modal -->
-  <div class="modal-overlay" id="verifyModal">
-    <div class="modal" style="max-width: 900px; width: 92%;">
-      <h3 style="margin-bottom:6px;">Migration verification</h3>
-      <p id="verifyStatus" style="font-size:13px; opacity:0.85; margin-bottom:12px;">Running checks…</p>
-      <div class="log-block" id="verifyOutput" style="max-height:62vh;">Starting…</div>
-      <div class="modal-actions" style="margin-top:16px;">
-        <button class="btn btn-secondary" id="verifyRerunBtn" onclick="runVerification()">Re-run</button>
-        <button class="btn" onclick="closeVerifyModal()">Close</button>
-      </div>
-    </div>
-  </div>
-
+  </dialog>
   <script>
-    let lastStatusTime = Date.now();
-    let currentPhase = '';
-    let pendingAction = null;
-    let logsAutoRefreshEnabled = true;
-    let lastLogsTime = null;
-    let latestStatusData = null;
-    let latestLogsData = {};
-    const preflightChecks = {
-      extensionsReady: false,
-      storageReady: false,
-      tablesReady: false
+    const $ = id => document.getElementById(id);
+    const root = document.documentElement;
+    let dark = matchMedia('(prefers-color-scheme: dark)').matches;
+    try { dark = (localStorage.theme || (dark ? 'dark' : 'light')) === 'dark'; } catch {}
+    root.classList.toggle('dark', dark);
+    $('theme').onclick = () => {
+      const enabled = root.classList.toggle('dark');
+      try { localStorage.theme = enabled ? 'dark' : 'light'; } catch {}
     };
-    let preflightCheckRan = false;
-    let preflightBadTables = [];
-    let preflightGeneratedTables = [];
 
-    // Pending (typed-but-not-yet-applied) value for the index-rebuild parallelism
-    // input. Holds the user's edit across the ~2s status poll re-renders so the
-    // field doesn't snap back to the server value before they click Apply.
-    let pendingRebuildWorkers = null;
+    const check = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 9l2.646 2.646a.5.5 0 0 0 .708 0L13 5"/></svg>';
+    const alertIcon = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path stroke-width="1.5" d="M8 4.5v4.3M8 10.4v1.3"/></svg>';
+    const spinner = '<span class="spinner" aria-hidden="true"></span>';
+    let statusData = null;
+    let lastUpdate = null;
+    let busy = false;
+    let view;
+    let logs;
+    let lastLogTime;
 
-    // ---- Phase helpers ----
-    function phaseBadgeClass(phase) {
-      switch(phase) {
-        case 'waiting': return 'badge-gray';
-        case 'starting': case 'configuring': return 'badge-blue';
-        case 'ready_to_copy': return 'badge-blue';
-        case 'copying': return 'badge-blue';
-        case 'rebuilding_indexes': return 'badge-blue';
-        case 'index_rebuild_failed': return 'badge-orange';
-        case 'replicating': return 'badge-green';
-        case 'switched': return 'badge-yellow';
-        case 'cleaning_up': return 'badge-orange';
-        case 'completed': return 'badge-green';
-        case 'aborted': return 'badge-orange';
-        case 'error': return 'badge-red';
-        default: return 'badge-gray';
+    function selectView() {
+      const hash = location.hash.slice(1);
+      view = ['details', 'logs'].includes(hash) ? hash : 'migration';
+      for (const link of document.querySelectorAll('nav a')) {
+        const id = link.hash.slice(1);
+        $(id).hidden = id !== view;
+        if (id === view) link.setAttribute('aria-current', 'page');
+        else link.removeAttribute('aria-current');
       }
+      window.scrollTo(0, 0);
+      if (view === 'logs' && ($('auto').checked || !logs)) refreshLogs();
+    }
+    window.addEventListener('hashchange', selectView);
+
+    function escapeHtml(value) {
+      const el = document.createElement('span');
+      el.textContent = value ?? '—';
+      return el.innerHTML.replaceAll('"', '&quot;');
     }
 
-    function phaseAccentClass(phase) {
-      switch(phase) {
-        case 'waiting': return 'accent-blue';
-        case 'starting': case 'configuring': return 'accent-blue';
-        case 'ready_to_copy': return 'accent-green';
-        case 'copying': return 'accent-blue';
-        case 'rebuilding_indexes': return 'accent-blue';
-        case 'index_rebuild_failed': return 'accent-orange';
-        case 'replicating': return 'accent-green';
-        case 'switched': return 'accent-yellow';
-        case 'cleaning_up': return 'accent-orange';
-        case 'completed': return 'accent-green';
-        case 'aborted': return 'accent-orange';
-        case 'error': return 'accent-red';
-        default: return '';
+    function bytes(n) {
+      if (!Number.isFinite(n)) return '—';
+      const i = Math.min(4, Math.floor(Math.log(Math.max(n, 1)) / Math.log(1024)));
+      return (n / 1024 ** i).toFixed(i === 0 ? 0 : 1) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][i];
+    }
+
+    function duration(s) {
+      if (!Number.isFinite(s) || s < 0) return '—';
+      if (s < 60) return s + 's';
+      if (s < 3600) return Math.floor(s / 60) + 'm ' + s % 60 + 's';
+      return Math.floor(s / 3600) + 'h ' + Math.floor(s / 60) % 60 + 'm';
+    }
+
+    function time(value) {
+      return value ? new Date(value).toLocaleString() : '—';
+    }
+
+    function label(value) {
+      if (!value) return '—';
+      return value[0].toUpperCase() + value.slice(1).replace(/[_-]/g, ' ');
+    }
+
+    function notice(html, kind = '') {
+      return `<div class="notice ${kind}">${alertIcon}<div>${html}</div></div>`;
+    }
+
+    function metrics(items, layout = 'metrics') {
+      return `<dl class="${layout}">` + items.map(([key, value, wide]) =>
+        `<div class="${wide ? 'wide' : ''}"><dt>${key}</dt><dd>${escapeHtml(value)}</dd></div>`
+      ).join('') + '</dl>';
+    }
+
+    function reason(code) {
+      if (code === 'bucardo_status_unavailable') return 'Bucardo status is unavailable. Check the Bucardo log and wait for status to recover.';
+      if (code === 'initial_copy_not_finished') return 'Wait for Bucardo to confirm the initial copy is complete.';
+      if (code === 'replication_not_healthy') return 'Replication health checks failed. Check the last successful sync and any errors in Details.';
+      if (code.startsWith('deferred_indexes_not_rebuilt')) return 'Some indexes are still missing on PlanetScale ' + code.split(' ').slice(1).join(' ') + '.';
+      return code;
+    }
+
+    function renderDetails(data) {
+      const { phase, state, bucardo: b, progress_signals: signals = {} } = data;
+      const run = [['Phase', label(phase)], ['State', label(state)]];
+      if (phase !== 'waiting') run.push(['Started', time(data.started_at)]);
+      if (data.switched_at) run.push(['Switched', time(data.switched_at)]);
+      if (data.completed_at) run.push(['Ended', time(data.completed_at)]);
+      if (phase === 'replicating') run.push(['Cutover readiness', state === 'paused' ? 'Paused' : label(data.cutover_readiness?.level)]);
+      if (data.error) run.push(['Error', data.error, true]);
+      let html = `<div class="panel"><h2>Migration</h2>${metrics(run, 'details-grid')}</div>`;
+      if (b && !b.error) {
+        const fields = [['Status', b.active], ['Current state', label(b.current_state)], ['Initial copy', label(b.initial_copy_phase)],
+          ['Tables in sync', b.tables_in_sync]];
+        const copy = signals.byte_weighted;
+        if (copy?.total_bytes > 0) {
+          fields.push(['Data copied (estimate)', bytes(copy.copied_bytes) + ' of ' + bytes(copy.total_bytes)],
+            ['Copy progress', Number.isFinite(copy.percent) ? copy.percent + '%' : '—']);
+        }
+        if (['replicating', 'switched', 'cleaning_up', 'completed', 'aborted'].includes(phase) && b.initial_copy_phase !== 'in-progress') {
+          const lag = signals.replication_delay || {};
+          fields.push(['Rows inserted last sync', b.rows_inserted_last_sync], ['Rows deleted last sync', b.rows_deleted_last_sync],
+            ['Last successful sync', b.last_good_sync], ['Time since last sync', duration(lag.seconds_since_last_good)],
+            ['Backlog trend', label(lag.backlog_trend)], ['Lag health', label(lag.health_state)]);
+          if (lag.blocker_reason) fields.push(['Lag blocker', reason(lag.blocker_reason), true]);
+        }
+        if (b.last_error) fields.push(['Last error', b.last_error, true]);
+        html += `<div class="panel"><h2>Bucardo replication</h2>${metrics(fields, 'details-grid')}</div>`;
+      } else if (b?.error || ['copying','replicating','switched'].includes(phase)) {
+        html += `<p>Bucardo status unavailable. ${escapeHtml(b?.error || '')} <a href="#logs">View logs</a></p>`;
       }
+      $('metrics').innerHTML = html;
     }
 
-    function setBadge(el, text, phase) {
-      el.textContent = text || '--';
-      el.className = 'badge ' + phaseBadgeClass(phase || text);
+    // The list represents migration stages, including the optional index rebuild.
+    function renderSteps(data, current) {
+      const steps = { prepare: 'Prepare', schema: 'Copy schema', copy: 'Copy data', indexes: 'Rebuild indexes',
+        switch: 'Switch traffic', app: 'Update application', cleanup: 'Clean up' };
+      if (data.rebuild_config?.deferral_disabled) delete steps.indexes;
+      const keys = Object.keys(steps);
+      const index = current === 'complete' ? keys.length : keys.indexOf(current);
+      const failed = ['error', 'index_rebuild_failed'].includes(data.phase);
+      $('stepName').textContent = index >= 0 && index < keys.length
+        ? `Step ${index + 1} of ${keys.length} · ${steps[current]}` : '';
+      $('steps').innerHTML = keys.map((key, i) => {
+        const skipped = key === 'indexes' && i < index && data.index_rebuild?.failed;
+        const cls = i < index && !skipped ? 'done' : i === index && failed ? 'failed' : '';
+        return `<li class="${cls}" ${i === index ? 'aria-current="step"' : ''}>
+          <span class="marker">${skipped ? alertIcon : i < index ? check : cls === 'failed' ? '!' : i + 1}</span>${steps[key]}</li>`;
+      }).join('');
     }
 
-    // Copy-status recovery: 
-    function isCopyRecovering(data) {
-      const phase = data.phase;
-      const state = data.state;
-      const copyPhase = data.bucardo && data.bucardo.initial_copy_phase;
-      if (phase !== 'copying' && phase !== 'configuring') return false;
-      return state === 'copy_status_unknown' || state === 'copy_status_ambiguous'
-        || (phase === 'copying' && copyPhase === 'unknown');
+    const prepare = `
+      <div class="panel">
+        <div id="tables" class="check" aria-live="polite"></div>
+        <label class="check">
+          <input id="extensions" type="checkbox">
+          <span><strong>Extensions are enabled</strong>
+            <small>Enable every Postgres extension you use on Heroku in PlanetScale.</small></span>
+        </label>
+        <label class="check">
+          <input id="storage" type="checkbox">
+          <span><strong>Storage is provisioned</strong>
+            <small>Allocate at least twice your Heroku database size on PlanetScale.</small></span>
+        </label>
+      </div>
+      ${notice('<strong>Pause schema changes before starting.</strong> Keep automatic migrations and partition maintenance off until you finish. Schema changes can break replication.')}
+      <div class="actions"><button class="primary" id="start" data-action="start-migration" disabled>Start migration</button></div>`;
+
+    function validateChecklist() {
+      $('start').disabled = !($('extensions').checked && $('storage').checked && $('tables').dataset.valid === 'true');
     }
 
-    const COPY_RECOVERY_NOTE = 'Previous copy progress was lost on restart. The initial copy is being redone from the beginning.';
-    const COPY_RECOVERY_CALLOUT = '<div class="guide-callout">' + COPY_RECOVERY_NOTE + '</div>';
-    const COPY_RECOVERY_ACTION = { tone: 'next-yellow', main: COPY_RECOVERY_NOTE, sub: 'No action needed. Replication starts only after the copy completes.' };
+    async function runPreflight() {
+      const tables = $('tables');
+      tables.dataset.valid = 'false';
+      validateChecklist();
+      tables.innerHTML = spinner + 'Checking table keys…';
+      const retry = '<button class="small" id="retryCheck">Check again</button>';
+      try {
+        const result = await request('/preflight-checks');
+        if (!tables.isConnected) return;
+        const missing = result.tables_without_pk_or_unique || [];
+        const generated = result.tables_with_generated_columns || [];
+        if (!result.all_tables_valid || missing.length) {
+          tables.innerHTML = `<span class="error">${alertIcon}</span><div>
+            <strong class="error">Missing table keys</strong>
+            <p>Add a primary key or unique index to each of these tables on Heroku.</p>
+            <ul>${missing.map(t => `<li><code>${escapeHtml(t)}</code></li>`).join('')}</ul>${retry}</div>`;
+        } else {
+          tables.dataset.valid = 'true';
+          tables.innerHTML = `<span class="success">${check}</span>
+            <div><strong>Table keys verified</strong><small>Every table in scope has a primary key or unique index.</small></div>`;
+        }
+        if (generated.length) {
+          tables.lastElementChild.insertAdjacentHTML('beforeend', `<details>
+            <summary>Generated columns in ${generated.length} ${generated.length === 1 ? 'table' : 'tables'}</summary>
+            <p>PlanetScale recomputes these automatically during the copy.</p>
+            <ul>${generated.map(t => `<li>${escapeHtml(t.table)} · ${escapeHtml(t.columns.join(', '))}</li>`).join('')}</ul>
+          </details>`);
+        }
+      } catch {
+        tables.innerHTML = `<span class="error">${alertIcon}</span><div class="between">Couldn’t check table keys. ${retry}</div>`;
+      }
+      if (!tables.isConnected) return;
+      if ($('retryCheck')) $('retryCheck').onclick = runPreflight;
+      validateChecklist();
+    }
 
-    function getNextActionState(data) {
-      const phase = data.phase;
-      const state = data.state;
-      const copyPhase = data.bucardo && data.bucardo.initial_copy_phase;
-      const readiness = data.cutover_readiness || {};
+    function workers(cfg) {
+      if (cfg.deferral_disabled) return '<p>Index deferral is off. Indexes stay in place throughout the copy.</p>';
+      return `<div class="panel">
+        <details>
+          <summary>Index rebuild settings · ${escapeHtml(cfg.workers)} parallel jobs</summary>
+          <p>After the copy, PlanetScale rebuilds secondary and unique indexes. Use at most one job per target CPU and allow ${escapeHtml(cfg.maintenance_work_mem)} of memory per job.</p>
+          <form id="workers" class="row">
+            <label for="jobs">Parallel jobs</label>
+            <input id="jobs" type="number" min="1" max="${escapeHtml(cfg.max_workers)}" required value="${escapeHtml(cfg.workers)}">
+            <button class="small">Apply</button>
+            <small>Default is ${escapeHtml(cfg.workers_default)}</small>
+            <small id="unsaved" class="warning" hidden>Apply to save changes</small>
+          </form>
+          <small>Set <code>MAINTENANCE_WORK_MEM</code> before starting the migrator to change the per-job limit.</small>
+        </details>
+      </div>`;
+    }
 
+    function meter(title, percent, text) {
+      const pct = Number.isFinite(percent) ? Math.min(100, Math.max(0, percent)) : null;
+      return `<div>
+        <div class="between"><strong>${title}</strong><strong>${pct == null ? 'Estimating…' : pct + '%'}</strong></div>
+        <div class="meter ${pct === 100 ? 'complete' : ''}" aria-hidden="true"><div style="width:${pct || 0}%"></div></div>
+        <div class="muted">${escapeHtml(text)}</div>
+      </div>`;
+    }
+
+    function copyProgress(data) {
+      const { byte_weighted: copy = {}, table_phase: tables = {}, throughput_eta: speed, stall_detection: stall } = data.progress_signals || {};
+      const stats = [];
+      if (tables.total_tables) stats.push(['Tables copied', `${tables.tables_completed} of ${tables.total_tables}`]);
+      if (speed && !stall?.stalled) stats.push(['Copy rate', bytes(speed.bytes_per_min) + '/min'],
+        ['Estimated time left', `${speed.eta_min_minutes}–${speed.eta_max_minutes} min`]);
+      const known = copy.total_bytes > 0;
+      return `<div class="panel">
+        ${meter('Estimated data copied', known ? copy.percent : null,
+          known ? bytes(copy.copied_bytes) + ' of ' + bytes(copy.total_bytes) : 'Waiting for size estimates')}
+        ${stats.length ? metrics(stats) : ''}
+        ${tables.current_table ? `<div class="row muted">${spinner} Copying <code>${escapeHtml(tables.current_table)}</code></div>` : ''}
+      </div>` + (stall?.stalled ? notice(`No progress detected for ${escapeHtml(stall.no_progress_minutes)} minutes. Check the <a href="#logs">Bucardo log</a> and Heroku database load.`) : '');
+    }
+
+    function indexProgress(ir) {
+      if (!ir?.rebuildable) return '<p>Waiting for index counts…</p>';
+      const summary = [`${ir.done} of ${ir.rebuildable} rebuilt`];
+      if (ir.building) summary.push(ir.building + ' in progress');
+      if (ir.failed) summary.push(ir.failed + ' failed');
+      if (ir.skipped) summary.push(ir.skipped + ' left in place');
+      return `<div class="panel">
+        ${meter('Index progress', Math.floor(100 * ir.done / ir.rebuildable), summary.join(' · '))}
+        ${ir.current?.length ? `<div><strong>Building now</strong><pre>${escapeHtml(ir.current.join('\n'))}</pre></div>` : ''}
+        ${(ir.failed_objects || []).map(f => `<div>
+          <strong class="error">${escapeHtml(f.table + '.' + f.name)}</strong><pre>${escapeHtml(f.error)}</pre></div>`).join('')}
+      </div>`;
+    }
+
+    const abort = '<button class="danger" data-action="abort">Abort migration</button>';
+    const pause = '<button data-action="pause-sync">Pause sync</button>';
+    const actions = html => `<div class="actions">${html}</div>`;
+    const working = text => `<div class="row muted">${spinner}${text}</div>`;
+    const restartNote = 'The migrator lost the previous copy progress during a restart. The initial copy will run again from the beginning.';
+
+    // Keep controls mounted during polling so focus, edits and open disclosures survive.
+    let lastBody;
+    function showStage(data, step, title, intro, body, progress = '') {
+      renderSteps(data, step);
+      if ($('headline').textContent !== title) $('headline').textContent = title;
+      $('intro').textContent = intro;
+      if (body !== lastBody) {
+        lastBody = body;
+        $('content').innerHTML = body;
+        if ($('tables')) {
+          $('storage').onchange = $('extensions').onchange = validateChecklist;
+          runPreflight();
+        }
+        if ($('workers')) {
+          $('jobs').oninput = () => {
+            $('unsaved').hidden = $('jobs').value === $('jobs').defaultValue;
+          };
+          $('workers').onsubmit = e => {
+            e.preventDefault();
+            post('set-rebuild-workers?n=' + $('jobs').valueAsNumber, e.submitter);
+          };
+        }
+      }
+      if ($('progress')) $('progress').innerHTML = progress;
+    }
+
+    function renderGuide(data) {
+      const { phase, state, bucardo: b, rebuild_config: cfg = {}, index_rebuild: ir } = data;
+      const stage = (...args) => showStage(data, ...args);
       if (phase === 'waiting') {
-        return { tone: 'next-blue', main: 'Review checklist, then click Start Migration.', sub: 'Confirm extensions and storage sizing before beginning setup.' };
+        return stage('prepare', 'Prepare your migration',
+          'Your app stays online while we copy your Heroku Postgres database to PlanetScale. You decide when to switch traffic.', prepare);
       }
-      if (phase === 'configuring' && isCopyRecovering(data)) {
-        return COPY_RECOVERY_ACTION;
+      if (phase === 'configuring' && state === 'copy_status_unknown') {
+        return stage('copy', 'Restarting the data copy', restartNote, working('Preparing to copy data…'));
       }
       if (phase === 'configuring' && state === 'resuming_replication') {
-        return { tone: 'next-blue', main: 'No action needed. Replication resumes automatically.', sub: 'This usually takes a minute or two.' };
+        return stage('switch', 'Resuming replication', 'The data copy finished before the restart. Bucardo is reconnecting to both databases.', working('Restoring sync…'));
       }
       if (phase === 'starting' || phase === 'configuring') {
-        return { tone: 'next-blue', main: 'No action needed. Wait for setup to complete.', sub: 'The migrator is preparing schema and Bucardo replication in the background.' };
+        if (state === 'resuming') return stage(null, 'Resuming migration', 'The migrator restarted. Checking the last saved state before continuing.', working('Restoring migration…'));
+        return phase === 'starting'
+          ? stage('schema', 'Setting up the migration', 'Starting Postgres and Bucardo to track changes on Heroku. This usually takes about 30 seconds.', working('Starting services…'))
+          : stage('schema', 'Copying the schema', 'Copying tables, columns, indexes and constraints to PlanetScale and configuring replication. This usually takes a minute or two.', working('Setting up replication…'));
       }
       if (phase === 'ready_to_copy') {
-        return { tone: 'next-green', main: 'Click Start Data Copy when you are ready.', sub: 'Your app stays online while the initial copy runs.' };
+        return stage('copy', 'Ready to copy data',
+          'Your schema is in place. Bucardo will copy existing rows to PlanetScale and track new writes on Heroku.',
+          notice('<strong>The copy can’t be paused.</strong> It adds read load to Heroku. For large databases, start during off-peak hours.') +
+          workers(cfg) + actions('<button class="primary" data-action="start-copy">Start data copy</button>'));
       }
-      if (phase === 'copying') {
-        if (isCopyRecovering(data)) {
-          return COPY_RECOVERY_ACTION;
-        }
-        return { tone: 'next-blue', main: 'No action needed. Initial copy is in progress.', sub: 'Monitor logs and estimated progress; this can take minutes to hours.' };
+      if (phase === 'copying' || (phase === 'replicating' && state !== 'paused' && b?.initial_copy_phase === 'in-progress')) {
+        const unknown = !b?.initial_copy_phase || b.initial_copy_phase === 'unknown' || state === 'copy_status_ambiguous';
+        const hold = state === 'copy_health_check_failed' || unknown;
+        const message = unknown ? 'Waiting for Bucardo to confirm the copy status.' : 'The copy finished, but replication health checks haven’t passed.';
+        return stage('copy', hold ? 'Checking copy status' : 'Copying data to PlanetScale',
+          hold ? message : 'Your app can keep writing to Heroku. The copy continues in the background, even if you close this page.',
+          (state === 'copy_status_unknown' ? notice(restartNote) : '') +
+          (hold ? notice('Check the <a href="#logs">Bucardo log</a>. The migration will continue once the checks pass.') :
+            '<div id="progress" class="stack"></div>' +
+            `<p class="muted">${cfg.deferral_disabled ? 'Indexes stay in place during the copy.' : `After the copy, indexes will rebuild automatically with ${escapeHtml(cfg.workers)} parallel jobs.`}</p>`) +
+          actions(abort), copyProgress(data));
       }
-      if (phase === 'rebuilding_indexes') {
-        const ir = data.index_rebuild || {};
-        const done = (ir.done || 0), total = (ir.rebuildable || 0);
-        return { tone: 'next-blue', main: 'No action needed. Rebuilding indexes before replication resumes.', sub: 'Delta replication is paused until all indexes are rebuilt' + (total ? (' (' + done + '/' + total + ' done).') : '.') };
-      }
-      if (phase === 'index_rebuild_failed') {
-        const ir = data.index_rebuild || {};
-        return { tone: 'next-yellow', main: 'Some indexes failed to rebuild. Fix and retry, or proceed anyway.', sub: (ir.failed || 'Some') + ' index(es) failed. Replication is paused until you decide.' };
+      if (phase === 'rebuilding_indexes' || phase === 'index_rebuild_failed') {
+        const failed = phase === 'index_rebuild_failed';
+        return stage('indexes', failed ? 'Index rebuild failed' : 'Rebuilding indexes',
+          failed ? 'Replication is paused. Review the errors, fix the cause on PlanetScale and retry the failed indexes.'
+            : `The data copy is complete. PlanetScale is rebuilding indexes with ${cfg.workers} parallel jobs. Replication will resume automatically when they finish.`,
+          '<div id="progress" class="stack"></div>' +
+          (failed ? notice('If you proceed without these indexes, queries may slow down. Recreate the missing indexes manually. <a href="#logs">View logs</a>') +
+            actions('<button class="primary" data-action="retry-indexes">Retry failed indexes</button><button data-action="proceed-after-rebuild">Proceed anyway</button>' + abort)
+            : actions(abort)), indexProgress(ir) + (failed && data.error ? notice(escapeHtml(data.error), 'error') : ''));
       }
       if (phase === 'replicating') {
         if (state === 'paused') {
-          return { tone: 'next-yellow', main: 'Click Resume Sync to restore live replication.', sub: 'Cutover should wait until replication is running again.' };
+          return stage('switch', 'Replication paused', 'Changes are queuing on Heroku. Resume sync to apply them to PlanetScale before switching traffic.',
+            notice('Bucardo triggers still run on every write. Aborting the migration removes them.') +
+            actions('<button class="primary" data-action="resume-sync">Resume sync</button>' + abort));
         }
-        if (copyPhase === 'in-progress') {
-          return { tone: 'next-blue', main: 'No action needed. Final copy catch-up is still running.', sub: 'Wait until the dashboard confirms databases are in sync.' };
-        }
-        if (readiness.level === 'blocked') {
-          return { tone: 'next-red', main: 'Resolve replication health blockers before switching traffic.', sub: readiness.message || 'Cutover is currently blocked by safety checks.' };
-        }
-        if (readiness.level === 'warning') {
-          return { tone: 'next-yellow', main: 'Review warnings, then switch traffic when comfortable.', sub: 'You can proceed with override, but resolving warnings first is safer.' };
-        }
-        return { tone: 'next-green', main: 'Plan cutover and click Switch Traffic when ready.', sub: 'Have your app\'s PlanetScale DATABASE_URL prepared before switching.' };
+        const readiness = data.cutover_readiness || {};
+        const warning = readiness.level === 'warning';
+        const ready = readiness.level === 'ready';
+        const blocked = !ready && (!warning || !readiness.can_force);
+        const reasons = [...(readiness.hard_blockers || []), ...(readiness.soft_blockers || [])];
+        const problems = reasons.length ? reasons.map(reason).join(' ') : readiness.message || 'Waiting for readiness checks.';
+        const lag = data.progress_signals?.replication_delay;
+        const summary = b ? `<div class="panel">${metrics([['Tables in sync', b.tables_in_sync],
+          ['Last successful sync', Number.isFinite(lag?.seconds_since_last_good) ? duration(lag.seconds_since_last_good) + ' ago' : b.last_good_sync],
+          ['Lag health', label(lag?.health_state)]])}</div>` : '';
+        return stage('switch', ready ? 'Ready to switch traffic' : blocked ? 'Switching traffic is blocked' : 'Review before switching',
+          ready ? 'The initial copy is complete. Bucardo is replicating changes from Heroku to PlanetScale.' : problems,
+          '<div id="progress"></div>' +
+          notice('<strong>Switching blocks writes on Heroku.</strong> Reads will still work. Have your PlanetScale connection string ready to update your app’s <code>DATABASE_URL</code> immediately after the switch.') +
+          actions(`<button class="primary" data-action="${warning ? 'switch-traffic?force=1' : 'switch-traffic'}" ${blocked ? 'disabled' : ''}>Switch traffic</button>` + pause + abort),
+          summary + (b?.last_error ? notice('Last Bucardo error · ' + escapeHtml(b.last_error), 'error') : ''));
       }
       if (phase === 'switched') {
-        return { tone: 'next-yellow', main: 'Update your app DATABASE_URL to PlanetScale now.', sub: 'Then test critical flows. Revert Switch is available if needed.' };
+        return stage('app', 'Connect your app to PlanetScale',
+          'Heroku writes are blocked. Confirm the final changes have reached PlanetScale, then update your app to restore writes.',
+          `<ol class="instructions">
+            <li><strong>Verify the migration</strong>
+              <p>Run an optional check for pending changes, schema differences and row counts on a sample of tables.</p>
+              <button class="small" id="verifyButton">Verify migration</button></li>
+            <li><strong>Update your connection string</strong>
+              <p>Use your pooled PlanetScale connection string. For a Heroku app, replace the placeholders and run this command.</p>
+              <pre class="panel">heroku config:set DATABASE_URL="your-planetscale-url" -a your-app-name</pre></li>
+            <li><strong>Test reads and writes</strong>
+              <p>Once your app is working on PlanetScale, complete the migration to remove replication from Heroku.</p></li>
+          </ol>` + actions('<button class="primary" data-action="cleanup">Complete migration</button><button data-action="revert-switch">Revert switch</button>'));
       }
       if (phase === 'cleaning_up') {
-        return { tone: 'next-orange', main: 'No action needed. Cleanup is running.', sub: 'Replication artifacts are being removed from Heroku source tables.' };
+        return stage(state === 'aborting' ? null : 'cleanup', state === 'aborting' ? 'Aborting migration' : 'Cleaning up replication',
+          'Removing Bucardo triggers and tracking tables from Heroku. This usually takes less than a minute.', working('Removing replication…'));
       }
       if (phase === 'completed') {
-        return { tone: 'next-green', main: 'Migration completed. Monitor app behavior on PlanetScale.', sub: 'When confident, remove temporary migration resources.' };
+        return stage('complete', 'Migration complete', 'Your migration to PlanetScale is complete. Replication has stopped and the Heroku triggers have been removed.',
+          `<h2>What’s next</h2><ul>
+            <li>Monitor your application on PlanetScale.</li>
+            <li>Remove the temporary migration app or virtual machine.</li>
+            <li>Retire the Heroku Postgres add-on once you no longer need it.</li>
+          </ul>`);
       }
       if (phase === 'aborted') {
-        return { tone: 'next-orange', main: 'Migration was aborted. No data was migrated.', sub: 'Bucardo triggers have been removed from your Heroku database. You can safely delete this app.' };
+        return stage(null, 'Migration aborted', 'Replication has stopped. Bucardo triggers were removed from Heroku. Any data already copied to PlanetScale remains there.',
+          '<p>Run <code>ANALYZE</code> on Heroku to refresh query statistics. Use an empty PlanetScale database or branch before trying again.</p>' +
+          actions('<button class="primary" data-action="reset">Start a new migration</button>'));
       }
       if (phase === 'error') {
-        return { tone: 'next-red', main: 'Review logs and error details before retrying.', sub: data.error || 'Fix the issue, then re-run the failed step.' };
+        const steps = { setup_failed: 'schema', copy_start_failed: 'copy', cleanup_failed: 'cleanup' };
+        return stage(steps[state], state === 'setup_failed' ? 'Migration setup failed' : label(state || 'migration_failed'),
+          'Review the error and logs before trying again.',
+          `<pre class="panel output error">${escapeHtml(data.error || data.message || 'Migration failed.')}</pre>
+          <p>Abort the migration to remove replication triggers. Fix the issue and use an empty PlanetScale database or branch for the next attempt.</p>` +
+          actions('<a href="#logs">View logs</a>' + abort));
       }
-      return { tone: 'next-blue', main: 'Loading migration status...', sub: 'Checking current phase and recommended next step.' };
+      stage(null, 'Checking migration status', data.message || 'Waiting for the migrator to report its current stage.', working('Waiting for status…'));
     }
 
-    function updateNextActionBanner(data) {
-      const state = getNextActionState(data || {});
-      const card = document.getElementById('nextActionCard');
-      const phase = (data && data.phase) || '';
-      const isTerminal = ['completed', 'aborted', 'error'].includes(phase);
-      card.style.display = isTerminal ? 'none' : '';
-      card.className = 'card compact-card next-action ' + state.tone;
-      document.getElementById('nextActionMain').textContent = state.main;
-      document.getElementById('nextActionSub').textContent = state.sub;
-    }
-
-    function setPreflightCheck(name, checked) {
-      if (!(name in preflightChecks)) return;
-      preflightChecks[name] = !!checked;
-      updatePreflightChecklistState();
-    }
-
-    function updatePreflightChecklistState() {
-      const startBtn = document.getElementById('startMigrationBtn');
-      if (!startBtn) return;
-      startBtn.disabled = !(preflightChecks.extensionsReady && preflightChecks.storageReady && preflightChecks.tablesReady);
-    }
-
-    function renderCachedPreflightResult() {
-      const container = document.getElementById('preflightTableCheck');
-      if (!container) return;
-      const passedSection = document.getElementById('preflightPassedSection');
-
-      let html = '';
-
-      if (preflightBadTables.length > 0) {
-        let tableItems = preflightBadTables.map(t => '<li>' + escapeHtml(t) + '</li>').join('');
-        html += '<div class="guide-callout guide-callout-error">'
-          + '<strong>' + preflightBadTables.length + ' table(s) missing a primary key or unique index</strong>'
-          + '<p style="margin:8px 0 4px;">Bucardo requires every table to have a primary key or unique index to track rows during replication. Add one to each table listed below in your Heroku database before starting.</p>'
-          + '<ul class="preflight-table-list">' + tableItems + '</ul>'
-          + '<p style="margin:8px 0 0; font-size:12px; color:#a1a1a1;">Example fix: <code>ALTER TABLE table_name ADD PRIMARY KEY (id);</code></p>'
-          + '</div>';
+    async function request(path, method = 'GET') {
+      const response = await fetch(path, { method, credentials: 'same-origin', cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok || data.success === false) {
+        const error = new Error(data.error || data.message || 'The migrator could not complete the request.');
+        error.output = data.output;
+        throw error;
       }
-
-      if (preflightGeneratedTables.length > 0) {
-        let genItems = preflightGeneratedTables.map(function (t) {
-          const cols = (t.columns || []).map(escapeHtml).join(', ');
-          return '<li><strong>' + escapeHtml(t.table) + '</strong>: ' + cols + '</li>';
-        }).join('');
-        html += '<div class="guide-callout">'
-          + '<strong>' + preflightGeneratedTables.length + ' table(s) contain generated columns</strong>'
-          + '<p style="margin:8px 0 4px;">Bucardo cannot include PostgreSQL generated columns in <code>COPY</code>. The migrator will automatically register <code>customcols</code> overrides so these columns are excluded from the COPY stream and PostgreSQL recomputes them on PlanetScale. No action required.</p>'
-          + '<ul class="preflight-table-list">' + genItems + '</ul>'
-          + '</div>';
-      }
-
-      if (preflightBadTables.length > 0) {
-        html += '<button class="btn btn-secondary btn-sm" style="margin-top:8px;" onclick="runPreflightChecks()">Re-check Tables</button>';
-        if (passedSection) passedSection.style.display = 'none';
-      } else {
-        if (passedSection) passedSection.style.display = '';
-      }
-
-      container.innerHTML = html;
+      return data;
     }
 
-    function runPreflightChecks() {
-      const container = document.getElementById('preflightTableCheck');
-      if (!container) return;
-      container.innerHTML = '<span class="text-muted">Checking tables for primary keys...</span>';
-      fetch('/preflight-checks', { credentials: 'same-origin' })
-        .then(r => r.json())
-        .then(data => {
-          preflightCheckRan = true;
-          preflightBadTables = data.tables_without_pk_or_unique || [];
-          preflightGeneratedTables = data.tables_with_generated_columns || [];
-          renderCachedPreflightResult();
-          if (data.all_tables_valid) {
-            preflightChecks.tablesReady = true;
-          } else {
-            preflightChecks.tablesReady = false;
+    function result(kind, title, text, output) {
+      $('resultTitle').className = kind;
+      $('resultTitle').textContent = title;
+      $('resultMessage').textContent = text;
+      $('raw').hidden = !output;
+      $('raw').open = false;
+      $('raw').querySelector('pre').textContent = output || '';
+      $('result').hidden = false;
+      if ($('result').getBoundingClientRect().top < 0) $('result').scrollIntoView();
+    }
+    $('dismiss').onclick = () => $('result').hidden = true;
+
+    // Ignore a slow status response from before an action.
+    let statusSequence = 0;
+    async function refreshStatus() {
+      const sequence = ++statusSequence;
+      try {
+        const data = await request('/status');
+        if (sequence !== statusSequence) return;
+        if (data.phase !== statusData?.phase || data.state !== statusData?.state ||
+            data.cutover_readiness?.level !== statusData?.cutover_readiness?.level) {
+          $('confirm').close();
+          if (data.phase !== 'switched') $('verify').close();
+          if (data.phase !== statusData?.phase && (!statusData || view !== 'logs')) {
+            $('source').value = data.phase.includes('index') ? 'rebuild' :
+              ['copying', 'replicating', 'switched'].includes(data.phase) ? 'bucardo' : 'setup';
+            if (logs) showLog(true);
           }
-          updatePreflightChecklistState();
-        })
-        .catch(() => {
-          preflightChecks.tablesReady = false;
-          container.innerHTML = '<div class="guide-callout guide-callout-error">Failed to check tables. <button class="btn btn-secondary btn-sm" style="margin-left:8px;" onclick="runPreflightChecks()">Retry</button></div>';
-          updatePreflightChecklistState();
-        });
-    }
-
-    function readinessBadgeClass(level) {
-      switch (level) {
-        case 'ready': return 'badge-green';
-        case 'warning': return 'badge-yellow';
-        case 'blocked': return 'badge-red';
-        case 'not_ready': return 'badge-gray';
-        default: return 'badge-gray';
-      }
-    }
-
-    // ---- Status refresh ----
-    function refreshStatus() {
-      fetch('/status', { credentials: 'same-origin' })
-        .then(r => r.json())
-        .then(data => {
-          lastStatusTime = Date.now();
-          const newPhase = data.phase || '';
-          if (currentPhase && newPhase !== currentPhase) {
-            dismissActionResult();
-          }
-          currentPhase = newPhase;
-          latestStatusData = data;
-          updateStatusUI(data);
-        })
-        .catch(err => console.error('Status fetch failed:', err));
-    }
-
-    function updateStatusUI(data) {
-      // Details card
-      const phaseBadgeEl = document.getElementById('statusPhase');
-      setBadge(phaseBadgeEl, data.phase, data.phase);
-      if (isCopyRecovering(data)) {
-        phaseBadgeEl.textContent = data.phase + ' — restarting copy';
-        phaseBadgeEl.className = 'badge badge-yellow';
-      }
-      document.getElementById('statusState').textContent = data.state || '--';
-      const readiness = data.cutover_readiness || {};
-      const readinessEl = document.getElementById('statusReadiness');
-      readinessEl.textContent = (readiness.level || '--').replace('_', ' ');
-      readinessEl.className = 'badge ' + readinessBadgeClass(readiness.level);
-      document.getElementById('statusStarted').textContent = formatTime(data.started_at);
-
-      const switchedEl = document.getElementById('switchedAtItem');
-      if (data.switched_at) {
-        switchedEl.style.display = '';
-        document.getElementById('statusSwitched').textContent = formatTime(data.switched_at);
-      } else { switchedEl.style.display = 'none'; }
-
-      const completedEl = document.getElementById('completedAtItem');
-      if (data.completed_at) {
-        completedEl.style.display = '';
-        document.getElementById('statusCompleted').textContent = formatTime(data.completed_at);
-      } else { completedEl.style.display = 'none'; }
-
-      const errorEl = document.getElementById('statusError');
-      if (data.error) {
-        errorEl.style.display = '';
-        document.getElementById('statusErrorText').textContent = data.error;
-      } else { errorEl.style.display = 'none'; }
-
-      updateBucardoUI(data.bucardo);
-      updatePhaseScopedVisibility(data);
-      updateNextActionBanner(data);
-      // Preserve focus/caret in the rebuild-workers input across the guide
-      // re-render so a poll tick doesn't interrupt the user mid-edit.
-      const active = document.activeElement;
-      const wasEditing = active && active.id === 'rebuildWorkersInput';
-      const caret = wasEditing ? active.selectionStart : null;
-      updateGuide(data);
-      if (wasEditing) {
-        const again = document.getElementById('rebuildWorkersInput');
-        if (again) {
-          again.focus();
-          try { again.setSelectionRange(caret, caret); } catch (e) {}
         }
+        statusData = data;
+        lastUpdate = Date.now();
+        $('offline').hidden = true;
+        renderGuide(data);
+        renderDetails(data);
+      } catch (err) {
+        if (sequence !== statusSequence) return;
+        console.error(err);
+        $('offline').hidden = false;
+        $('confirm').close();
       }
+      $('content').inert = busy || !$('offline').hidden;
+      updateTime();
     }
 
-    function setVisibleById(id, visible) {
-      const el = document.getElementById(id);
-      if (!el) return;
-      el.style.display = visible ? '' : 'none';
+    function updateTime() {
+      const age = Math.floor((Date.now() - lastUpdate) / 1000);
+      $('updated').textContent = !lastUpdate ? 'Connecting…' : age < 5 ? 'Updated just now' : `Updated ${age}s ago`;
     }
 
-    function updatePhaseScopedVisibility(data) {
-      const phase = data.phase || '';
-      const copyPhase = data.bucardo && data.bucardo.initial_copy_phase;
-      const inInitialCopy = copyPhase === 'in-progress' || ['starting', 'configuring', 'ready_to_copy', 'copying'].includes(phase);
-      const inReplication = ['replicating', 'switched', 'cleaning_up', 'completed', 'aborted'].includes(phase) && copyPhase !== 'in-progress';
-      const showCutoverReadiness = ['replicating', 'switched'].includes(phase);
-      setVisibleById('statusReadinessItem', showCutoverReadiness);
-      setVisibleById('bucardoCopyItem', true);
-      setVisibleById('bucardoTablesItem', true);
-      setVisibleById('bucardoCopiedBytesItem', inInitialCopy || inReplication);
-      setVisibleById('bucardoCopyPercentItem', inInitialCopy || inReplication);
+    const confirmations = {
+      'switch-traffic': ['Switch traffic?', 'Heroku will reject writes until you point your app to PlanetScale. Reads will continue. Have your PlanetScale connection string ready.', 'Switch traffic'],
+      'switch-traffic?force=1': ['Override cutover warnings?', 'Heroku will reject writes until you update your app. Continue only if you’ve reviewed the warnings and confirmed replication is healthy. Hard blockers still apply.', 'Switch with override', true],
+      'revert-switch': ['Restore writes on Heroku?', 'This restores write access on Heroku. Changes already made on PlanetScale won’t sync back. Check your app’s connection string before resuming writes.', 'Revert switch'],
+      cleanup: ['Complete migration?', 'Confirm your app is reading and writing to PlanetScale. This permanently stops replication and removes Bucardo triggers from Heroku. You can’t undo this step.', 'Complete migration', true],
+      abort: ['Abort migration?', 'This stops replication and removes Bucardo triggers from Heroku. Data already copied to PlanetScale will remain. You’ll need to start over with an empty target.', 'Abort migration', true],
+      'proceed-after-rebuild': ['Resume without all indexes?', 'Missing indexes can slow down queries or leave uniqueness unenforced. You’ll need to recreate them manually on PlanetScale.', 'Proceed anyway', true]
+    };
 
-      // Replication delta/lag metrics are only meaningful once initial copy is complete.
-      setVisibleById('bucardoInsertedItem', inReplication);
-      setVisibleById('bucardoDeletedItem', inReplication);
-      setVisibleById('bucardoLastGoodItem', inReplication);
-      setVisibleById('bucardoDelayItem', inReplication);
-      setVisibleById('bucardoBacklogTrendItem', inReplication);
-      setVisibleById('bucardoLagHealthItem', inReplication);
-      setVisibleById('bucardoLagBlockerItem', inReplication);
-
-    }
-
-    function summarizeActionOutput(output) {
-      const text = (output || '').trim();
-      if (!text) {
-        return { warningCount: 0, lineCount: 0, summary: '' };
-      }
-      const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
-      const warningCount = lines.filter(l => l.startsWith('WARNING:')).length;
-      return {
-        warningCount: warningCount,
-        lineCount: lines.length,
-        summary: warningCount > 0 ? ('Completed with ' + warningCount + ' warning(s).') : 'Completed successfully.'
+    $('cancel').onclick = () => $('confirm').close();
+    $('content').onclick = event => {
+      const button = event.target.closest('button');
+      if (!button || busy) return;
+      if (button.id === 'verifyButton') return verify();
+      const action = button.dataset.action;
+      if (!action) return;
+      if (!confirmations[action]) return post(action, button);
+      const [question, text, accept, danger] = confirmations[action];
+      $('question').textContent = question;
+      $('consequences').textContent = text;
+      $('accept').textContent = accept;
+      $('accept').className = danger ? 'danger' : 'primary';
+      $('accept').onclick = () => {
+        $('confirm').close();
+        post(action, button);
       };
-    }
+      $('confirm').showModal();
+    };
 
-    function showActionResult(kind, title, message, rawOutput) {
-      const card = document.getElementById('actionResultCard');
-      const heading = document.getElementById('actionResultTitle');
-      const body = document.getElementById('actionResultBody');
-      const rawWrap = document.getElementById('actionResultRawWrap');
-      const raw = document.getElementById('actionResultRaw');
-
-      card.className = 'card action-result show ' + kind;
-      heading.textContent = title;
-      body.textContent = message;
-      if (rawOutput && rawOutput.trim()) {
-        raw.textContent = rawOutput.trim();
-        rawWrap.style.display = '';
-      } else {
-        raw.textContent = '';
-        rawWrap.style.display = 'none';
-      }
-    }
-
-    function dismissActionResult() {
-      const card = document.getElementById('actionResultCard');
-      card.className = 'card action-result';
-    }
-
-    function exportDiagnostics() {
-      const requests = [
-        fetch('/status', { credentials: 'same-origin' }).then(r => r.json()).catch(() => (latestStatusData || {})),
-        fetch('/logs?lines=400', { credentials: 'same-origin' }).then(r => r.json()).catch(() => (latestLogsData || {}))
-      ];
-
-      Promise.all(requests).then(([status, logs]) => {
-        const payload = {
-          exported_at: new Date().toISOString(),
-          dashboard_version: 'migration-ui',
-          status: status,
-          logs: logs
-        };
-        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'migration-diagnostics-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
-        showActionResult('success', 'Diagnostics export ready', 'Downloaded a diagnostics JSON snapshot for this migration run.');
-      }).catch((err) => {
-        console.error('Diagnostics export failed:', err);
-        showActionResult('error', 'Diagnostics export failed', 'Could not export diagnostics. Please try again.');
-      });
-    }
-
-    function updateBucardoUI(b) {
-      if (!b || b.error) {
-        document.getElementById('bucardoLoading').style.display = '';
-        document.getElementById('bucardoLoading').textContent = b && b.error ? 'Error: ' + b.error : 'Waiting for data...';
-        document.getElementById('bucardoDetails').style.display = 'none';
-        return;
-      }
-      document.getElementById('bucardoLoading').style.display = 'none';
-      document.getElementById('bucardoDetails').style.display = '';
-      document.getElementById('bucardoActive').textContent = b.active || '--';
-      document.getElementById('bucardoState').textContent = formatBucardoStateText(b);
-      document.getElementById('bucardoCopy').textContent = b.initial_copy_phase || '--';
-      document.getElementById('bucardoTables').textContent = b.tables_in_sync != null ? b.tables_in_sync : '--';
-      document.getElementById('bucardoInserted').textContent = formatSyncMetricValue(b.rows_inserted_last_sync, b.initial_copy_phase);
-      document.getElementById('bucardoDeleted').textContent = formatSyncMetricValue(b.rows_deleted_last_sync, b.initial_copy_phase);
-      document.getElementById('bucardoLastGood').textContent = formatLastGoodSyncValue(b.last_good_sync, b.initial_copy_phase);
-
-      const errEl = document.getElementById('bucardoError');
-      if (b.last_error) {
-        errEl.style.display = '';
-        document.getElementById('bucardoErrorText').textContent = b.last_error;
-      } else { errEl.style.display = 'none'; }
-
-      const signals = latestStatusData && latestStatusData.progress_signals ? latestStatusData.progress_signals : {};
-      const delay = signals.replication_delay || {};
-      const byteWeighted = signals.byte_weighted || {};
-      document.getElementById('bucardoCopiedBytes').textContent = formatCopiedBytesText(byteWeighted);
-      document.getElementById('bucardoCopyPercent').textContent = formatCopyPercentText(byteWeighted);
-      document.getElementById('bucardoDelay').textContent = formatLagDelayText(delay, b);
-      document.getElementById('bucardoBacklogTrend').textContent = delay.backlog_trend || '--';
-      document.getElementById('bucardoLagHealth').textContent = formatLagHealthText(delay, b);
-      document.getElementById('bucardoLagBlocker').textContent = formatLagBlockerText(delay.blocker_reason);
-    }
-
-    // ---- Guide ----
-    const PS_SPINNER_SVG = '<svg class="ps-spinner" width="22" height="22" viewBox="0 0 16 16" fill="none" stroke-linecap="round" stroke="currentColor" stroke-width="1px" xmlns="http://www.w3.org/2000/svg">'
-      + '<circle class="ps-spinner-line" cx="8" cy="8" r="7" stroke-dasharray="1 0.8" stroke-dashoffset="1" pathLength="1"/>'
-      + '<circle cx="8" cy="8" r="7" stroke-opacity="0.1" stroke-dasharray="0.8 1" pathLength="1"/>'
-      + '<circle cx="8" cy="8" r="7" stroke-opacity="0.3" stroke-dasharray="0.2 1" pathLength="1" transform="rotate(-72 8 8)"/>'
-      + '</svg>';
-
-    const SYNC_DOT_HTML = '<span class="sync-dot"></span>';
-
-    function setGuideIndicator(type) {
-      const el = document.getElementById('guideIndicator');
-      if (type === 'spinner') {
-        el.innerHTML = PS_SPINNER_SVG;
-      } else if (type === 'sync') {
-        el.innerHTML = SYNC_DOT_HTML;
-      } else {
-        el.innerHTML = '';
-      }
-    }
-
-    function blockerHelpText(code) {
-      switch (code) {
-        case 'bucardo_status_unavailable':
-          return 'Bucardo status is unavailable. Check the Bucardo log panel and wait for status to recover.';
-        case 'initial_copy_not_finished':
-          return 'Initial copy is still running. Wait until copy completes before cutover.';
-        case 'replication_not_healthy':
-          return 'Replication health checks are failing. Verify Bucardo state is Active/Good and recent syncs are succeeding.';
-        default:
-          return code;
-      }
-    }
-
-    function renderBlockerList(title, blockers) {
-      if (!Array.isArray(blockers) || blockers.length === 0) return '';
-      const items = blockers.map((code) => '<li>' + escapeHtml(blockerHelpText(code)) + '</li>').join('');
-      return '<div style="margin-top:8px;"><strong>' + title + ':</strong><ul style="margin:8px 0 0 18px;">' + items + '</ul></div>';
-    }
-
-    function renderIndexRebuildProgress(ir) {
-      if (!ir) return '';
-      const total = ir.rebuildable || 0;
-      const done = ir.done || 0;
-      const failed = ir.failed || 0;
-      const building = ir.building || 0;
-      const pct = total > 0 ? Math.round((done / total) * 100) : 0;
-      let html = '<div class="guide-callout">'
-        + '<strong>Index rebuild progress:</strong> ' + done + ' / ' + total + ' rebuilt'
-        + (building ? (', ' + building + ' in progress') : '')
-        + (failed ? (', <span style="color:#ff455d;">' + failed + ' failed</span>') : '')
-        + (ir.skipped ? (', ' + ir.skipped + ' left in place') : '')
-        + ' (' + pct + '%).';
-      if (Array.isArray(ir.current) && ir.current.length) {
-        html += '<div style="margin-top:6px; font-size:12px; opacity:0.8;">Building now: ' + ir.current.map(escapeHtml).join(', ') + '</div>';
-      }
-      html += '</div>';
-      if (Array.isArray(ir.failed_objects) && ir.failed_objects.length) {
-        html += '<div style="margin-top:8px;"><strong>Failed indexes:</strong><ul style="margin:8px 0 0 18px;">'
-          + ir.failed_objects.map(function (f) {
-              return '<li><code>' + escapeHtml(f.table + '.' + f.name) + '</code> -- ' + escapeHtml(f.error || 'unknown error') + '</li>';
-            }).join('')
-          + '</ul></div>';
-      }
-      return html;
-    }
-
-    // Control + plain-language note for tuning index-rebuild parallelism.
-    function renderRebuildParallelismControl(data, locked) {
-      const cfg = (data && data.rebuild_config) || {};
-      // Deferred index rebuild is turned off (DISABLE_INDEX_DEFERRAL=true): all
-      // indexes stay in place during the copy, so there is nothing to rebuild and
-      // the parallelism / memory tuning does not apply. Show a brief note instead.
-      if (cfg.deferral_disabled) {
-        return ''
-          + '<div class="guide-callout guide-callout-info">'
-          + '<strong>Index deferral is off.</strong> All indexes stay in place during the initial copy '
-          + '(<code>DISABLE_INDEX_DEFERRAL=true</code>), so there is no post-copy index rebuild. '
-          + 'The <code>INDEX_REBUILD_WORKERS</code>, <code>MAINTENANCE_WORK_MEM</code>, and '
-          + '<code>PARALLEL_MAINTENANCE_WORKERS</code> settings do not apply.'
-          + '</div>';
-      }
-      const workers = cfg.workers || 4;
-      const def = cfg.workers_default || 4;
-      const maxw = cfg.max_workers || 100;
-      const mwm = cfg.maintenance_work_mem || '1GB';
-      const isCustom = !!cfg.overridden;
-      // Show the user's in-progress edit (if any) rather than the applied value,
-      // so a poll re-render doesn't reset the field while they're choosing a value.
-      const appliedVal = workers;
-      const hasPending = !locked && pendingRebuildWorkers != null && String(pendingRebuildWorkers) !== String(appliedVal);
-      const shownVal = (!locked && pendingRebuildWorkers != null) ? pendingRebuildWorkers : appliedVal;
-      return ''
-        + '<div class="guide-callout guide-callout-info">'
-        + '<strong>Index rebuild parallelism &mdash; tune for your server.</strong> '
-        + 'After the copy, the dropped indexes are rebuilt in parallel. Choose how many build at the same time:'
-        + '<div style="margin-top:10px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">'
-        +   '<input id="rebuildWorkersInput" type="number" min="1" max="' + maxw + '" value="' + shownVal + '" data-applied="' + appliedVal + '"' + (locked ? ' disabled' : '')
-        +     ' oninput="onRebuildWorkersInput(this)"'
-        +     ' style="width:84px; padding:6px 8px; background:#111; color:#fafafa; border:1px solid #2b2b2b; border-radius:6px;' + (locked ? ' opacity:0.55;' : '') + '">'
-        +   (locked ? '' : '<button id="rebuildWorkersApplyBtn" class="btn btn-sm ' + (hasPending ? 'btn-primary rebuild-apply-dirty' : 'btn-secondary') + '" onclick="setRebuildWorkers(this)">Apply</button>')
-        +   '<span style="font-size:12px; opacity:0.75;">parallel jobs &middot; ' + (isCustom ? 'custom (default ' + def + ')' : 'default (' + def + ')') + '</span>'
-        + (hasPending ? '<span id="rebuildWorkersHint" style="font-size:12px; color:#ffb454; font-weight:600;">Unsaved &mdash; click Apply</span>' : '')
-        + '</div>'
-        + (locked
-            ? '<div style="margin-top:8px; font-size:12px; opacity:0.8;">&#128274; Locked while the migration is running &mdash; this value will be used when indexes are rebuilt.</div>'
-            : '<div style="margin-top:10px; font-size:12px; opacity:0.85; line-height:1.6;">'
-                + '<strong>How to set it:</strong> keep jobs &le; the number of CPUs on your PlanetScale (target) database.'
-                + '<br><strong>Memory:</strong> each job can use up to ' + mwm + ' (maintenance_work_mem), so plan for about <strong>jobs &times; ' + mwm + '</strong> of peak memory on the target &mdash; keep that within its RAM.'
-                + '<br><strong>To change the per-job memory:</strong> set the <code>MAINTENANCE_WORK_MEM</code> environment variable and restart the tool.'
-              + '</div>')
-        + '</div>';
-    }
-
-    // Track the user's edit and reflect "unsaved" state live (between polls)
-    // without re-rendering the whole guide, which would steal focus.
-    function onRebuildWorkersInput(input) {
-      pendingRebuildWorkers = input.value;
-      const btn = document.getElementById('rebuildWorkersApplyBtn');
-      const hint = document.getElementById('rebuildWorkersHint');
-      const applied = input.getAttribute('data-applied');
-      const dirty = input.value !== '' && String(input.value) !== String(applied);
-      if (btn) {
-        btn.classList.toggle('btn-primary', dirty);
-        btn.classList.toggle('btn-secondary', !dirty);
-        btn.classList.toggle('rebuild-apply-dirty', dirty);
-      }
-      if (hint) hint.style.display = dirty ? '' : 'none';
-    }
-
-    function setRebuildWorkers(btn) {
-      const input = document.getElementById('rebuildWorkersInput');
-      const n = parseInt(input && input.value, 10);
-      if (!Number.isInteger(n) || n < 1 || n > 100) {
-        showActionResult('warning', 'Invalid value', 'Parallel jobs must be a whole number between 1 and 100.');
-        return;
-      }
-      const orig = btn.textContent;
-      btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Saving...';
-      fetch('/set-rebuild-workers?n=' + n, { method: 'POST', credentials: 'same-origin' })
-        .then(r => r.json())
-        .then(d => {
-          btn.disabled = false; btn.textContent = orig;
-          if (d.success) {
-            pendingRebuildWorkers = null; // applied -- stop overriding the server value
-            showActionResult('success', 'Parallelism updated', d.message || ('Set to ' + n + ' parallel jobs.'));
-          } else {
-            showActionResult('error', 'Could not update', d.error || 'Failed to set parallelism.');
-          }
-          refreshStatus();
-        })
-        .catch(() => { btn.disabled = false; btn.textContent = orig; showActionResult('error', 'Could not update', 'Network or server error.'); });
-    }
-
-    function updateGuide(data) {
-      const card = document.getElementById('guideCard');
-      const step = document.getElementById('guideStep');
-      const title = document.getElementById('guideTitle');
-      const body = document.getElementById('guideBody');
-      const phase = data.phase;
-      const copyPhase = data.bucardo && data.bucardo.initial_copy_phase;
-
-      // Set accent
-      card.className = 'card guide-card ' + phaseAccentClass(phase);
-
-      if (phase === 'waiting') {
-        step.textContent = 'Ready to start';
-        setGuideIndicator('none');
-        title.textContent = 'Start your migration';
-        body.innerHTML = '<p>This tool will migrate your Heroku Postgres database to PlanetScale. Here\'s what will happen:</p>'
-          + '<ol class="guide-checklist">'
-          + '<li><span class="step-num">1</span><span class="step-text">Your database structure (tables, indexes, constraints) will be copied to PlanetScale.</span></li>'
-          + '<li><span class="step-num">2</span><span class="step-text">All existing data will be copied, and real-time replication will begin. Your Heroku app continues running normally.</span></li>'
-          + '<li><span class="step-num">3</span><span class="step-text">When you\'re ready, you\'ll switch traffic by blocking writes to Heroku and pointing your app to PlanetScale.</span></li>'
-          + '</ol>'
-          + '<div class="guide-callout guide-callout-error"><strong>Do not make schema changes during the migration.</strong> Any DDL on Heroku will break replication. Pause auto-migrations and schema deploys until the migration is complete.</div>'
-          + '<div id="preflightTableCheck" style="margin-bottom:12px;"></div>'
-          + '<div id="preflightPassedSection">'
-          + '<div class="guide-callout">'
-          + '<strong>Before you start, confirm both items:</strong>'
-          + '<div style="margin-top:10px;">'
-          + '<label style="display:flex; gap:8px; align-items:flex-start; margin-bottom:8px;">'
-          + '<input type="checkbox" id="preflightExtensions" onchange="setPreflightCheck(\'extensionsReady\', this.checked)" ' + (preflightChecks.extensionsReady ? 'checked' : '') + '>'
-          + '<span>I have confirmed all PostgreSQL extensions used in my Heroku database are already set up in PlanetScale.</span>'
-          + '</label>'
-          + '<label style="display:flex; gap:8px; align-items:flex-start;">'
-          + '<input type="checkbox" id="preflightStorage" onchange="setPreflightCheck(\'storageReady\', this.checked)" ' + (preflightChecks.storageReady ? 'checked' : '') + '>'
-          + '<span>I have confirmed PlanetScale storage is at least 2x my Heroku database size, and I have considered scaling higher for faster copy (can be downsized later).</span>'
-          + '</label>'
-          + '</div>'
-          + '</div>'
-          + '<p>Your Heroku database will not be modified until you explicitly click "Switch Traffic" later in the process. It is safe to start.</p>'
-          + '<div class="guide-actions"><button class="btn btn-primary" id="startMigrationBtn" onclick="startMigration(this)">Start Migration</button></div>'
-          + '</div>';
-        updatePreflightChecklistState();
-        if (!preflightCheckRan) {
-          runPreflightChecks();
-        } else {
-          renderCachedPreflightResult();
+    async function post(action, button) {
+      if (busy || !$('offline').hidden || !button.isConnected || button.disabled) return;
+      busy = true;
+      ++statusSequence;
+      $('result').hidden = true;
+      $('content').inert = true;
+      const original = button.textContent;
+      button.textContent = 'Working…';
+      try {
+        const data = await request('/' + action, 'POST');
+        if (action === 'reset') location.reload();
+        else if (/^\s*WARNING:/m.test(data.output || '')) {
+          result('warning', 'Completed with warnings', 'Review the output before continuing.', data.output);
+        } else if (action.startsWith('set-rebuild-workers')) {
+          result('success', 'Index rebuild settings saved', `Using ${data.workers} parallel jobs.`);
         }
-        return;
+      } catch (err) {
+        result('error', original + ' failed', err.message, err.output);
+      } finally {
+        button.textContent = original;
+        await refreshStatus();
+        busy = false;
+        $('content').inert = !$('offline').hidden;
+      }
+    }
 
-      } else if (phase === 'configuring' && isCopyRecovering(data)) {
-        step.textContent = 'Step 3 of 6';
-        setGuideIndicator('spinner');
-        title.textContent = 'Restarting initial copy';
-        body.innerHTML = COPY_RECOVERY_CALLOUT
-          + '<p>Your Heroku app is running normally. No action is needed — this step is fully automatic.</p>';
-
-      } else if (phase === 'configuring' && data.state === 'resuming_replication') {
-        step.textContent = 'Step 4 of 6';
-        setGuideIndicator('spinner');
-        title.textContent = 'Resuming replication';
-        body.innerHTML = '<p>Your Heroku app is running normally. No action is needed — this step is fully automatic.</p>';
-
-      } else if (phase === 'starting' || phase === 'configuring') {
-        step.textContent = 'Step 1 of 6';
-        setGuideIndicator('spinner');
-        title.textContent = phase === 'starting' ? 'Setting up your migration environment' : 'Copying your database structure';
-        body.innerHTML = phase === 'starting'
-          ? '<p>We\'re starting up PostgreSQL and Bucardo, the tool that will keep your databases in sync during migration. This usually takes about 30 seconds.</p><p>Your Heroku app is running normally. No action is needed from you right now.</p>'
-          : '<p>We\'re copying your database structure (tables, columns, indexes, and constraints) from Heroku to PlanetScale and configuring real-time replication.</p><p>Your Heroku app is running normally. No action is needed \u2014 this step is fully automatic and typically takes a minute or two.</p>';
-
-      } else if (phase === 'ready_to_copy') {
-        step.textContent = 'Step 2 of 6';
-        setGuideIndicator('none');
-        title.textContent = 'Schema copied. Ready to start data copy.';
-        body.innerHTML = '<p>Your database structure (tables, indexes, constraints) has been copied to PlanetScale and Bucardo replication is configured.</p>'
-          + '<p>The next step will copy all existing rows from Heroku to PlanetScale. During this process:</p>'
-          + '<ol class="guide-checklist">'
-          + '<li><span class="step-num">1</span><span class="step-text">Your Heroku app continues running normally. No downtime.</span></li>'
-          + '<li><span class="step-num">2</span><span class="step-text">Every row in every table will be copied to PlanetScale.</span></li>'
-          + '<li><span class="step-num">3</span><span class="step-text">New changes to Heroku will be tracked and replicated automatically.</span></li>'
-          + '</ol>'
-          + '<div class="guide-callout guide-callout-info">The data copy will put read load on your Heroku database. For large databases, consider running this during off-peak hours. The copy cannot be paused; to stop it, use Abort Migration. Pause Sync becomes available once your databases are in sync.</div>'
-          + renderRebuildParallelismControl(data, false)
-          + '<div class="guide-actions"><button class="btn btn-primary" onclick="startCopy(this)">Start Data Copy</button></div>';
-        return;
-
-      } else if (phase === 'copying') {
-        step.textContent = 'Step 3 of 6';
-        setGuideIndicator('spinner');
-        title.textContent = 'Copying data to PlanetScale';
-        body.innerHTML = (isCopyRecovering(data) ? COPY_RECOVERY_CALLOUT : '')
-          + '<p>All existing rows are being copied from Heroku to PlanetScale. Any new changes to your Heroku database are being tracked and will be replicated automatically.</p>'
-          + '<p>Your Heroku app is running normally. For large databases this can take several hours.</p>'
-          + '<div class="guide-callout guide-callout-info">You can safely close this page and come back later. The copy will continue in the background.</div>'
-          + renderRebuildParallelismControl(data, true)
-          + '<div class="guide-actions"><button class="btn btn-danger btn-sm" onclick="handleAction(\'abort\', this)">Abort Migration</button></div>';
-
-      } else if (phase === 'rebuilding_indexes') {
-        step.textContent = 'Step 3 of 6';
-        setGuideIndicator('spinner');
-        title.textContent = 'Rebuilding indexes';
-        body.innerHTML = '<p>The initial copy is complete. To make the copy fast, secondary and unique indexes were dropped before copying and are now being rebuilt in parallel (' + (((data.rebuild_config)||{}).workers || 8) + ' jobs at a time). Delta replication is <strong>paused</strong> and will resume automatically once every index is back in place.</p>'
-          + '<div class="guide-callout guide-callout-info">No data is at risk -- the copy is committed. You can safely close this page; rebuilding continues in the background.</div>'
-          + renderIndexRebuildProgress(data.index_rebuild)
-          + '<div class="guide-actions"><button class="btn btn-danger btn-sm" onclick="handleAction(\'abort\', this)">Abort Migration</button></div>';
-
-      } else if (phase === 'index_rebuild_failed') {
-        step.textContent = 'Step 3 of 6';
-        setGuideIndicator('none');
-        title.textContent = 'Some indexes failed to rebuild';
-        body.innerHTML = '<div class="guide-callout guide-callout-error"><strong>One or more indexes failed to rebuild.</strong> Delta replication is paused so you can fix the problem before it resumes. The rest of the indexes were rebuilt successfully.</div>'
-          + renderIndexRebuildProgress(data.index_rebuild)
-          + '<br><br><p>Fix the underlying issue (review the errors above and the logs), then <strong>Retry Failed Indexes</strong>. Or, if you understand the impact, <strong>Proceed Anyway</strong> -- replication will resume and you can add those indexes manually after migration.</p>'
-          + '<div class="guide-actions">'
-          + '<button class="btn btn-primary btn-sm" onclick="retryIndexes(this)">Retry Failed Indexes</button> '
-          + '<button class="btn btn-secondary btn-sm" onclick="proceedAfterRebuild(this)">Proceed Anyway</button> '
-          + '<button class="btn btn-danger btn-sm" onclick="handleAction(\'abort\', this)">Abort Migration</button>'
-          + '</div>';
-
-      } else if (phase === 'replicating') {
-        step.textContent = 'Step 4 of 6';
-        const isPaused = data.state === 'paused';
-        const readiness = data.cutover_readiness || {};
-        const pauseBtn = isPaused
-          ? '<button class="btn btn-primary btn-sm" onclick="resumeSync(this)">Resume Sync</button>'
-          : '<button class="btn btn-secondary btn-sm" onclick="pauseSync(this)">Pause Sync</button>';
-
-        if (isPaused) {
-          setGuideIndicator('none');
-          title.textContent = 'Replication paused';
-          body.innerHTML = '<div class="guide-callout">Replication is paused. Changes to your Heroku database are still being tracked but won\'t be copied to PlanetScale until you resume. No data will be lost.</div>'
-            + '<div class="guide-callout guide-callout-info"><strong>Note:</strong> Bucardo\'s triggers are still active on your Heroku database. Every write still has trigger overhead. Pausing stops data transfer to PlanetScale but does not reduce the write-side impact on Heroku. The longer replication is paused, the more changes will queue up.</div>'
-            + '<p>When you\'re ready, click Resume to continue syncing. If you need to fully remove trigger overhead, click Abort Migration.</p>'
-            + '<div class="guide-actions">' + pauseBtn + ' <button class="btn btn-danger btn-sm" onclick="handleAction(\'abort\', this)">Abort Migration</button></div>';
-        } else if (copyPhase === 'in-progress') {
-          setGuideIndicator('spinner');
-          title.textContent = 'Syncing your data';
-          body.innerHTML = '<p>We\'re copying all your existing data from Heroku to PlanetScale. Every row in every table is being transferred. Any new changes to your Heroku database are being tracked so nothing is missed.</p>'
-            + '<p>Your Heroku app is running normally during this process. Depending on the size of your database, this can take anywhere from a few minutes to several hours for very large databases.</p>'
-            + '<div class="guide-callout guide-callout-info">You can safely close this page and come back later. The migration will continue running in the background.</div>'
-            + '<div class="guide-actions"><button class="btn btn-danger btn-sm" onclick="handleAction(\'abort\', this)">Abort Migration</button></div>';
-        } else {
-          setGuideIndicator('sync');
-          title.textContent = 'Your databases are in sync';
-          let readinessCallout = '';
-          let switchButton = '<button class="btn btn-primary" onclick="handleAction(\'switchTraffic\', this)">Switch Traffic</button> ';
-
-          if (readiness.level === 'blocked') {
-            switchButton = '<button class="btn btn-primary" disabled>Switch Traffic</button> ';
-            readinessCallout = '<div class="guide-callout">'
-              + '<strong>Cutover is blocked.</strong> '
-              + (readiness.message ? escapeHtml(readiness.message) : 'Resolve the health issues below before switching traffic.')
-              + renderBlockerList('Blocking checks', readiness.hard_blockers)
-              + '</div>';
-          } else if (readiness.level === 'warning') {
-            switchButton = '<button class="btn btn-primary" onclick="handleAction(\'switchTrafficOverride\', this)">Switch Traffic</button> ';
-            readinessCallout = '<div class="guide-callout">'
-              + '<strong>Cutover has warnings.</strong> '
-              + (readiness.message ? escapeHtml(readiness.message) : 'You can proceed, but this requires explicit override confirmation.')
-              + renderBlockerList('Warnings', readiness.soft_blockers)
-              + '</div>';
+    let verification = 0;
+    $('verify').onclose = () => ++verification;
+    $('closeVerify').onclick = () => $('verify').close();
+    $('rerun').onclick = verify;
+    async function verify() {
+      const run = ++verification;
+      const status = $('verifyStatus');
+      const output = $('verifyOutput');
+      $('verify').showModal();
+      $('rerun').disabled = true;
+      status.className = 'row';
+      status.innerHTML = spinner + 'Running checks…';
+      output.textContent = 'Starting verification…';
+      try {
+        await request('/verify', 'POST');
+        while (run === verification) {
+          const data = await request('/verify-output');
+          if (run !== verification) return;
+          if (data.output) {
+            output.textContent = data.output;
+            output.scrollTop = output.scrollHeight;
           }
-
-          body.innerHTML = '<p>All your existing data has been copied, and your databases are now in sync. Every new write to your Heroku database is being replicated to PlanetScale in real-time.</p>'
-            + '<p>Your Heroku app is running normally. When you\'re ready to switch over to PlanetScale, follow these steps:</p>'
-            + '<ol class="guide-checklist">'
-            + '<li><span class="step-num">1</span><span class="step-text"><strong>Have your PlanetScale connection string ready.</strong> You\'ll need it to update your app\'s <code>DATABASE_URL</code> in the next step.</span></li>'
-            + '<li><span class="step-num">2</span><span class="step-text"><strong>Plan for a brief cutover window.</strong> When you click "Switch Traffic," writes to Heroku will be blocked. Your app will still be able to read data, but inserts, updates, and deletes will fail until you point your app to PlanetScale.</span></li>'
-            + '<li><span class="step-num">3</span><span class="step-text"><strong>Click "Switch Traffic"</strong> when you\'re ready to begin the cutover.</span></li>'
-            + '<li><span class="step-num">4</span><span class="step-text"><strong>Verify after cutover.</strong> Full source-vs-target verification (including exact row counts) becomes available <em>after</em> you switch traffic &mdash; once Heroku writes are frozen, the databases can fully match. Running it now, while writes are still flowing, would report spurious differences.</span></li>'
-            + '</ol>'
-            + readinessCallout
-            + '<div class="guide-actions">'
-            + switchButton
-            + pauseBtn
-            + ' <button class="btn btn-danger btn-sm" onclick="handleAction(\'abort\', this)">Abort Migration</button>'
-            + '</div>';
+          if (!data.running) {
+            const results = { passed: ['success', 'All checks passed'], warnings: ['warning', 'Verified with warnings'], failed: ['error', 'Differences found'] };
+            [status.className, status.textContent] = results[data.result] || ['warning', 'No result available'];
+            return;
+          }
+          await new Promise(resolve => setTimeout(resolve, 1500));
         }
-
-      } else if (phase === 'switched') {
-        step.textContent = 'Step 5 of 6';
-        setGuideIndicator('none');
-        title.textContent = 'Heroku writes are blocked \u2014 update your app now';
-        body.innerHTML = '<div class="guide-callout">Write access to your Heroku database has been revoked. Your app can still read from Heroku, but any inserts, updates, or deletes will fail. Act now to minimize downtime.</div>'
-          + '<p>Update your application to use PlanetScale:</p>'
-          + '<ol class="guide-checklist">'
-          + '<li><span class="step-num">1</span><span class="step-text"><strong>Update your app\'s <code>DATABASE_URL</code></strong> to your PlanetScale connection string. If your app is on Heroku, run:</span></li>'
-          + '</ol>'
-          + '<div class="guide-code">heroku config:set DATABASE_URL="your-planetscale-connection-string" -a your-app-name</div>'
-          + '<ol class="guide-checklist" start="2">'
-          + '<li><span class="step-num">2</span><span class="step-text"><strong>Verify the migration.</strong> Click <strong>Verify Migration</strong> for a full source-vs-target check. Writes to Heroku are blocked now, so the source is frozen &mdash; this is the most reliable time to confirm every row and object matches.</span></li>'
-          + '<li><span class="step-num">3</span><span class="step-text"><strong>Verify your app is working.</strong> Your app will restart automatically. Test key functionality to confirm it\'s reading and writing to PlanetScale correctly.</span></li>'
-          + '<li><span class="step-num">4</span><span class="step-text"><strong>If something went wrong,</strong> click "Revert Switch" to restore write access to Heroku while you troubleshoot. This is safe and can be done at any time.</span></li>'
-          + '<li><span class="step-num">5</span><span class="step-text"><strong>Once everything looks good,</strong> click "Complete Migration" to clean up replication and finish the migration.</span></li>'
-          + '</ol>'
-          + '<div class="guide-actions">'
-          + '<button class="btn btn-secondary" onclick="runVerification()">Verify Migration</button>'
-          + '<button class="btn btn-secondary" onclick="handleAction(\'revertSwitch\', this)">Revert Switch</button>'
-          + '<button class="btn btn-danger" onclick="handleAction(\'cleanup\', this)">Complete Migration</button>'
-          + '</div>';
-
-      } else if (phase === 'cleaning_up') {
-        step.textContent = 'Step 6 of 6';
-        setGuideIndicator('spinner');
-        title.textContent = 'Cleaning up replication';
-        body.innerHTML = '<p>We\'re removing the replication triggers and tracking tables from your Heroku database. This is a housekeeping step and usually takes under a minute.</p><p>Your app should already be running on PlanetScale at this point. No action is needed.</p>';
-
-      } else if (phase === 'completed') {
-        step.textContent = 'Step 6 of 6';
-        setGuideIndicator('none');
-        title.textContent = 'Migration complete!';
-        body.innerHTML = '<p>Your data has been successfully migrated to PlanetScale. Here\'s what to do next:</p>'
-          + '<ol class="guide-checklist">'
-          + '<li><span class="step-num">1</span><span class="step-text"><strong>Confirm your app is running smoothly</strong> on PlanetScale. Monitor it for a while to make sure everything is working as expected.</span></li>'
-          + '<li><span class="step-num">2</span><span class="step-text"><strong>Delete this migration app.</strong> Run <code>heroku apps:destroy</code> or remove it from the Heroku dashboard. It\'s no longer needed.</span></li>'
-          + '<li><span class="step-num">3</span><span class="step-text"><strong>Remove the Heroku Postgres add-on</strong> from your main app when you\'re confident everything is working on PlanetScale.</span></li>'
-          + '</ol>';
-
-      } else if (phase === 'aborted') {
-        step.textContent = '';
-        setGuideIndicator('none');
-        title.textContent = 'Migration aborted';
-        body.innerHTML = '<p>The migration was aborted and all Bucardo replication triggers have been removed from your Heroku database. No data was migrated to PlanetScale.</p>'
-          + '<p>Your Heroku database is unchanged and your app is still running normally on Heroku.</p>'
-          + '<p>We recommend running <code>ANALYZE</code> on your Heroku database to refresh query plan statistics after trigger removal.</p>'
-          + '<div class="guide-callout guide-callout-info">Want to try again? Click <strong>Start a New Migration</strong> to reset the dashboard — no container restart needed. First make sure your PlanetScale target database is empty (re-create it, or drop the tables left from this attempt), since the new run copies the schema fresh.</div>'
-          + '<div class="guide-actions">'
-          + '<button class="btn btn-primary" onclick="startOver(this)">Start a New Migration</button>'
-          + '</div>';
-
-      } else if (phase === 'error') {
-        step.textContent = '';
-        setGuideIndicator('none');
-        title.textContent = 'Something went wrong';
-        const errorState = data.state || '';
-        const isSetupFailure = errorState === 'setup_failed';
-        body.innerHTML = '<p>An error occurred during the migration. Check the error details and logs below for more information.</p>'
-          + '<div class="guide-callout">Your Heroku database has not been modified. Your app is still running normally on Heroku.</div>'
-          + (isSetupFailure
-            ? '<p>This error occurred during initial setup. To start over: click <strong>Abort Migration</strong>, fix the issue (e.g., add missing primary keys), empty your PlanetScale target database, then click <strong>Start a New Migration</strong>.</p>'
-            : '<p>To start over: click <strong>Abort Migration</strong>, empty your PlanetScale target database, then click <strong>Start a New Migration</strong>. If you need help, <a href="https://planetscale.com/contact" target="_blank">contact the PlanetScale team</a>.</p>')
-          + '<div class="guide-actions">'
-          + '<button class="btn btn-danger btn-sm" onclick="handleAction(\'abort\', this)">Abort Migration</button>'
-          + '</div>';
-
-      } else {
-        step.textContent = '';
-        setGuideIndicator('spinner');
-        title.textContent = 'Loading...';
-        body.innerHTML = '';
+      } catch (err) {
+        if (run !== verification) return;
+        status.className = 'error';
+        status.textContent = 'Verification unavailable. ' + err.message;
+      } finally {
+        if (run === verification) $('rerun').disabled = false;
       }
     }
 
-    // ---- Actions ----
-    function handleAction(action, btn) {
-      if (action === 'switchTraffic') {
-        showModal(
-          'Switch Traffic',
-          'This will revoke write access on the Heroku database. Your application will no longer be able to write to Heroku. Any pending writes will be replicated to PlanetScale before you cut over. Are you sure you want to proceed?',
-          'btn-primary', 'Switch Traffic',
-          () => doAction('/switch-traffic', btn)
-        );
-      } else if (action === 'switchTrafficOverride') {
-        showModal(
-          'Switch Traffic (Override)',
-          'Cutover readiness has warnings. This override bypasses warning-level checks, but still enforces hard safety checks. Proceed only if you understand the risk.',
-          'btn-primary', 'Switch With Override',
-          () => doAction('/switch-traffic?force=1', btn)
-        );
-      } else if (action === 'revertSwitch') {
-        showModal(
-          'Revert Switch',
-          'This will restore write access on the Heroku database, allowing your app to write to Heroku again. Use this if you need to troubleshoot before completing the migration.',
-          'btn-secondary', 'Revert',
-          () => doAction('/revert-switch', btn)
-        );
-      } else if (action === 'cleanup') {
-        showModal(
-          'Complete Migration',
-          'This will permanently remove Bucardo replication triggers from your Heroku database. After this, changes to Heroku will no longer be replicated to PlanetScale. Make sure your app is running on PlanetScale before proceeding. This action cannot be undone.',
-          'btn-danger', 'Complete Migration',
-          () => doAction('/cleanup', btn)
-        );
-      } else if (action === 'abort') {
-        showModal(
-          'Abort Migration',
-          'This will permanently stop the migration and remove all Bucardo triggers from your Heroku database. Replication will stop and any data already copied to PlanetScale will remain, but no further changes will be synced. You would need to start the migration from scratch to try again. After aborting, we recommend running ANALYZE on your Heroku database to refresh query plan statistics. This action cannot be undone.',
-          'btn-danger', 'Abort Migration',
-          () => doAction('/abort', btn)
-        );
+    function showLog(reset) {
+      const log = $('log');
+      const bottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+      const text = logs?.[$('source').value] || 'No entries yet.';
+      if (log.textContent !== text) log.textContent = text;
+      if (reset || bottom) log.scrollTop = log.scrollHeight;
+      $('logTime').textContent = (lastLogTime ? 'Updated ' + lastLogTime : 'Waiting for logs') +
+        ($('auto').checked ? ' · Refreshes every 5 seconds' : ' · Auto-refresh paused');
+    }
+
+    async function refreshLogs() {
+      if ($('refresh').disabled) return;
+      $('refresh').disabled = true;
+      try {
+        logs = await request('/logs?lines=400');
+        lastLogTime = new Date().toLocaleTimeString();
+        showLog(false);
+      } catch {
+        $('logTime').textContent = 'Couldn’t load logs. Try refreshing.';
+      } finally {
+        $('refresh').disabled = false;
       }
     }
-
-    function doAction(endpoint, btn) {
-      closeModal();
-      const origText = btn.textContent;
-      btn.disabled = true;
-      btn.innerHTML = '<span class="spinner spinner-dark"></span> Working...';
-      fetch(endpoint, { method: 'POST', credentials: 'same-origin' })
-        .then(async (r) => {
-          let data = {};
-          try { data = await r.json(); } catch (_) {}
-          if (!r.ok || data.success === false) {
-            const msg = (data && (data.error || data.message)) || 'Action failed';
-            showActionResult('error', 'Action failed', msg, data.output || '');
-          } else {
-            const summary = summarizeActionOutput(data.output || '');
-            const actionName = endpoint.replace(/^\//, '').split('?')[0].replace(/-/g, ' ');
-            if (summary.warningCount > 0) {
-              showActionResult('warning', 'Action completed with warnings', summary.summary, data.output || '');
-            } else {
-              const message = data.message || summary.summary || 'Action completed successfully.';
-              showActionResult('success', actionName.charAt(0).toUpperCase() + actionName.slice(1), message, data.output || '');
-            }
-          }
-          btn.textContent = origText;
-          btn.disabled = false;
-          refreshStatus();
-        })
-        .catch(err => {
-          btn.textContent = origText;
-          btn.disabled = false;
-          console.error('Action failed:', err);
-          showActionResult('error', 'Action failed', 'Network or server error while running action.');
-        });
-    }
-
-    // ---- Pause/Resume Sync ----
-    function pauseSync(btn) {
-      btn.disabled = true;
-      btn.innerHTML = '<span class="spinner"></span> Pausing...';
-      fetch('/pause-sync', { method: 'POST', credentials: 'same-origin' })
-        .then(r => r.json())
-        .then((data) => {
-          showActionResult('success', 'Replication paused', data.message || 'Replication is paused. Resume when ready.');
-          refreshStatus();
-        })
-        .catch(err => {
-          btn.disabled = false;
-          btn.textContent = 'Pause Sync';
-          console.error(err);
-          showActionResult('error', 'Pause failed', 'Could not pause replication.');
-        });
-    }
-
-    function resumeSync(btn) {
-      btn.disabled = true;
-      btn.innerHTML = '<span class="spinner spinner-dark"></span> Resuming...';
-      fetch('/resume-sync', { method: 'POST', credentials: 'same-origin' })
-        .then(r => r.json())
-        .then((data) => {
-          showActionResult('success', 'Replication resumed', data.message || 'Replication resumed successfully.');
-          refreshStatus();
-        })
-        .catch(err => {
-          btn.disabled = false;
-          btn.textContent = 'Resume Sync';
-          console.error(err);
-          showActionResult('error', 'Resume failed', 'Could not resume replication.');
-        });
-    }
-
-    function retryIndexes(btn) {
-      btn.disabled = true;
-      btn.innerHTML = '<span class="spinner spinner-dark"></span> Retrying...';
-      fetch('/retry-indexes', { method: 'POST', credentials: 'same-origin' })
-        .then(r => r.json())
-        .then((data) => {
-          if (data.success) {
-            showActionResult('success', 'Retrying failed indexes', data.message || 'Rebuilding failed indexes.');
-          } else {
-            btn.disabled = false;
-            btn.textContent = 'Retry Failed Indexes';
-            showActionResult('error', 'Retry failed', data.message || data.error || 'Could not retry index rebuild.');
-          }
-          refreshStatus();
-        })
-        .catch(err => {
-          btn.disabled = false;
-          btn.textContent = 'Retry Failed Indexes';
-          console.error(err);
-          showActionResult('error', 'Retry failed', 'Network or server error while retrying indexes.');
-        });
-    }
-
-    function proceedAfterRebuild(btn) {
-      btn.disabled = true;
-      btn.innerHTML = '<span class="spinner"></span> Resuming...';
-      fetch('/proceed-after-rebuild', { method: 'POST', credentials: 'same-origin' })
-        .then(r => r.json())
-        .then((data) => {
-          if (data.success) {
-            showActionResult('success', 'Replication resumed', data.message || 'Proceeding to replication.');
-          } else {
-            btn.disabled = false;
-            btn.textContent = 'Proceed Anyway';
-            showActionResult('error', 'Could not proceed', data.message || data.error || 'Failed to resume replication.');
-          }
-          refreshStatus();
-        })
-        .catch(err => {
-          btn.disabled = false;
-          btn.textContent = 'Proceed Anyway';
-          console.error(err);
-          showActionResult('error', 'Could not proceed', 'Network or server error while resuming replication.');
-        });
-    }
-
-    // ---- Start Copy ----
-    function startCopy(btn) {
-      btn.disabled = true;
-      btn.innerHTML = '<span class="spinner spinner-dark"></span> Starting...';
-      fetch('/start-copy', { method: 'POST', credentials: 'same-origin' })
-        .then(r => r.json())
-        .then(data => {
-          if (data.success) {
-            showActionResult('success', 'Data copy started', data.message || 'Initial copy request accepted.');
-            refreshStatus();
-          } else {
-            btn.disabled = false;
-            btn.textContent = 'Start Data Copy';
-            showActionResult('error', 'Data copy failed to start', data.message || 'Failed to start data copy');
-          }
-        })
-        .catch(err => {
-          btn.disabled = false;
-          btn.textContent = 'Start Data Copy';
-          console.error('Start copy failed:', err);
-          showActionResult('error', 'Data copy failed to start', 'Network or server error while starting data copy.');
-        });
-    }
-
-    // ---- Start Migration ----
-    function startMigration(btn) {
-      if (!(preflightChecks.extensionsReady && preflightChecks.storageReady && preflightChecks.tablesReady)) {
-        showActionResult('warning', 'Checklist incomplete', 'Please confirm all pre-start checklist items and resolve any table issues before starting the migration.');
-        return;
+    $('source').onchange = () => showLog(true);
+    $('refresh').onclick = refreshLogs;
+    $('auto').onchange = () => $('auto').checked ? refreshLogs() : showLog(false);
+    $('export').onclick = async () => {
+      try {
+        const [status, snapshot] = await Promise.all([
+          request('/status').catch(() => statusData), request('/logs?lines=400').catch(() => logs)
+        ]);
+        if (!status && !snapshot) throw new Error('Status and logs are unavailable.');
+        const payload = { exported_at: new Date().toISOString(), dashboard_version: 'migration-ui', status, logs: snapshot };
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
+        link.download = 'migration-diagnostics-' + payload.exported_at.replace(/[:.]/g, '-') + '.json';
+        link.click();
+        URL.revokeObjectURL(link.href);
+      } catch (err) {
+        result('error', 'Couldn’t export diagnostics', err.message);
       }
-      btn.disabled = true;
-      btn.innerHTML = '<span class="spinner spinner-dark"></span> Starting...';
-      fetch('/start-migration', { method: 'POST', credentials: 'same-origin' })
-        .then(r => r.json())
-        .then(data => {
-          if (data.success) {
-            showActionResult('success', 'Migration started', data.message || 'Migration setup has started.');
-            refreshStatus();
-          } else {
-            btn.disabled = false;
-            btn.textContent = 'Start Migration';
-            showActionResult('error', 'Migration failed to start', data.message || 'Failed to start migration');
-          }
-        })
-        .catch(err => {
-          btn.disabled = false;
-          btn.textContent = 'Start Migration';
-          console.error('Start migration failed:', err);
-          showActionResult('error', 'Migration failed to start', 'Network or server error while starting migration.');
-        });
-    }
+    };
 
-    // ---- Verify Migration ----
-    let verifyPollTimer = null;
-    function closeVerifyModal() {
-      document.getElementById('verifyModal').classList.remove('open');
-      if (verifyPollTimer) { clearTimeout(verifyPollTimer); verifyPollTimer = null; }
+    selectView();
+    async function pollStatus() {
+      if (!busy) await refreshStatus();
+      setTimeout(pollStatus, 5000);
     }
-    function runVerification() {
-      const out = document.getElementById('verifyOutput');
-      const status = document.getElementById('verifyStatus');
-      const rerun = document.getElementById('verifyRerunBtn');
-      document.getElementById('verifyModal').classList.add('open');
-      out.textContent = 'Starting verification…';
-      status.innerHTML = '<span class="spinner"></span> Running checks — this can take up to a couple of minutes…';
-      if (rerun) rerun.disabled = true;
-      fetch('/verify', { method: 'POST', credentials: 'same-origin' })
-        .then(r => r.json())
-        .then(() => { if (verifyPollTimer) clearTimeout(verifyPollTimer); pollVerify(); })
-        .catch(() => { status.textContent = 'Could not start verification (network/server error).'; if (rerun) rerun.disabled = false; });
-    }
-    function pollVerify() {
-      fetch('/verify-output', { credentials: 'same-origin' })
-        .then(r => r.json())
-        .then(d => {
-          const out = document.getElementById('verifyOutput');
-          const status = document.getElementById('verifyStatus');
-          const rerun = document.getElementById('verifyRerunBtn');
-          if (typeof d.output === 'string' && d.output.length) { out.textContent = d.output; out.scrollTop = out.scrollHeight; }
-          if (d.running) {
-            status.innerHTML = '<span class="spinner"></span> Running checks…';
-            verifyPollTimer = setTimeout(pollVerify, 1500);
-          } else {
-            const label = d.result === 'passed' ? '✅ All checks passed'
-                        : d.result === 'warnings' ? '⚠️ Verified with warnings'
-                        : d.result === 'failed' ? '❌ Differences found'
-                        : 'Done';
-            status.textContent = label + ' — scroll for details.';
-            if (rerun) rerun.disabled = false;
-          }
-        })
-        .catch(() => { verifyPollTimer = setTimeout(pollVerify, 2500); });
-    }
-
-    function startOver(btn) {
-      btn.disabled = true;
-      btn.innerHTML = '<span class="spinner spinner-dark"></span> Resetting...';
-      fetch('/reset', { method: 'POST', credentials: 'same-origin' })
-        .then(r => r.json())
-        .then(data => {
-          if (data.success) {
-            preflightCheckRan = false;
-            preflightChecks.tablesReady = false;
-            showActionResult('success', 'Ready for a new migration', data.message || 'Reset complete.');
-            setTimeout(function () { location.reload(); }, 700);
-          } else {
-            btn.disabled = false;
-            btn.textContent = 'Start a New Migration';
-            showActionResult('error', 'Reset failed', data.error || 'Could not reset the dashboard.');
-          }
-        })
-        .catch(() => {
-          btn.disabled = false;
-          btn.textContent = 'Start a New Migration';
-          showActionResult('error', 'Reset failed', 'Network or server error.');
-        });
-    }
-
-    // ---- Modal ----
-    function showModal(title, desc, btnClass, btnLabel, onConfirm) {
-      document.getElementById('modalTitle').textContent = title;
-      document.getElementById('modalDesc').textContent = desc;
-      const confirmBtn = document.getElementById('modalConfirmBtn');
-      confirmBtn.className = 'btn ' + btnClass;
-      confirmBtn.textContent = btnLabel;
-      pendingAction = onConfirm;
-      document.getElementById('confirmModal').classList.add('open');
-    }
-    function closeModal() {
-      document.getElementById('confirmModal').classList.remove('open');
-      pendingAction = null;
-    }
-    function modalConfirmAction() { if (pendingAction) pendingAction(); }
-
-    // ---- Logs ----
-    function updateLogsUpdatedText() {
-      const el = document.getElementById('logsLastUpdated');
-      if (!lastLogsTime) {
-        el.textContent = 'never';
-        return;
-      }
-      const seconds = Math.max(0, Math.round((Date.now() - lastLogsTime) / 1000));
-      el.textContent = 'updated ' + seconds + 's ago';
-    }
-
-    function writeLogBlock(id, text) {
-      const el = document.getElementById(id);
-      const nearBottom = (el.scrollHeight - el.scrollTop - el.clientHeight) < 40;
-      el.textContent = text;
-      if (nearBottom) el.scrollTop = el.scrollHeight;
-    }
-
-    function refreshLogs(force) {
-      if (!logsAutoRefreshEnabled && !force) return;
-      fetch('/logs?lines=400', { credentials: 'same-origin' })
-        .then(r => r.json())
-        .then(data => {
-          latestLogsData = data || {};
-          writeLogBlock('setupLog', data.setup || 'No setup log available.');
-          writeLogBlock('bucardoLog', data.bucardo || 'No Bucardo log available.');
-          lastLogsTime = Date.now();
-          updateLogsUpdatedText();
-        })
-        .catch(err => console.error('Failed to load logs:', err));
-    }
-
-    function toggleLogsAutoRefresh() {
-      logsAutoRefreshEnabled = !logsAutoRefreshEnabled;
-      document.getElementById('logsAutoState').textContent = logsAutoRefreshEnabled ? 'Auto refresh on' : 'Auto refresh paused';
-      document.getElementById('logsAutoBtn').textContent = logsAutoRefreshEnabled ? 'Pause Auto Refresh' : 'Resume Auto Refresh';
-      if (logsAutoRefreshEnabled) refreshLogs(true);
-    }
-
-    // ---- Helpers ----
-    function formatTime(iso) {
-      if (!iso) return '--';
-      try { return new Date(iso).toLocaleString(); } catch(e) { return iso; }
-    }
-    function formatDuration(seconds) {
-      const n = Number(seconds);
-      if (!Number.isFinite(n) || n < 0) return '--';
-      if (n < 60) return n + 's';
-      const mins = Math.floor(n / 60);
-      const sec = n % 60;
-      if (mins < 60) return mins + 'm ' + sec + 's';
-      const hours = Math.floor(mins / 60);
-      return hours + 'h ' + (mins % 60) + 'm';
-    }
-    function formatBytes(value) {
-      const num = Number(value);
-      if (!Number.isFinite(num) || num < 0) return 'unknown';
-      if (num < 1024) return num + ' B';
-      const kb = num / 1024;
-      if (kb < 1024) return kb.toFixed(1) + ' KB';
-      const mb = kb / 1024;
-      if (mb < 1024) return mb.toFixed(1) + ' MB';
-      return (mb / 1024).toFixed(2) + ' GB';
-    }
-    function formatLagBlockerText(reason) {
-      switch (reason) {
-        case 'initial_copy_not_finished':
-          return 'Initial copy is still running. Wait for it to finish before lag can be evaluated.';
-        case 'replication_not_healthy':
-          return 'Replication health checks are failing. Check Bucardo state and recent sync errors.';
-        case 'bucardo_status_unavailable':
-          return 'Bucardo status is unavailable. Check logs and wait for status recovery.';
-        case undefined:
-        case null:
-        case '':
-          return 'No active blocker.';
-        default:
-          return String(reason);
-      }
-    }
-    function isPostCopySettling(delay, b) {
-      const lagSeconds = Number(delay && delay.seconds_since_last_good);
-      const noBlocker = !(delay && delay.blocker_reason);
-      return b && b.initial_copy_phase === 'finished'
-        && b.current_state === 'good'
-        && noBlocker
-        && Number.isFinite(lagSeconds)
-        && lagSeconds >= 0
-        && lagSeconds < (2 * 60 * 60);
-    }
-    function formatLagHealthText(delay, b) {
-      const state = (delay && delay.health_state) || '';
-      const reason = delay && delay.blocker_reason;
-      if (state === 'healthy') return 'Healthy: replication is current and syncing normally.';
-      if (state === 'degraded' && isPostCopySettling(delay, b)) {
-        return 'Settling: initial copy just completed; waiting for the next steady sync checkpoint.';
-      }
-      if (state === 'degraded') return 'Degraded: replication is running but lag is elevated.';
-      if (state === 'blocked') {
-        if (reason === 'initial_copy_not_finished') {
-          return 'Blocked: initial copy in progress. This is expected before cutover readiness.';
-        }
-        return 'Blocked: replication is not cutover-ready. Resolve blocker shown below.';
-      }
-      return '--';
-    }
-    function formatLagDelayText(delay, b) {
-      const lagSeconds = delay && delay.seconds_since_last_good;
-      const reason = delay && delay.blocker_reason;
-      if (isPostCopySettling(delay, b)) {
-        return 'Recent copy completed; checkpoint pending (' + formatDuration(lagSeconds) + ')';
-      }
-      if (Number.isFinite(Number(lagSeconds))) return formatDuration(lagSeconds);
-      if (reason === 'initial_copy_not_finished') return 'Not available yet (initial copy running)';
-      return '--';
-    }
-    function formatBucardoStateText(b) {
-      const state = b && b.current_state;
-      if (state === 'applying_changes') {
-        return 'Applying row changes';
-      }
-      if (state === 'good') return 'Good';
-      if (state === 'bad') return 'Bad';
-      if (state === 'not-yet-started') return 'Not started';
-      if (state === 'unknown') return 'Active';
-      return state || '--';
-    }
-    function formatSyncMetricValue(value, copyPhase) {
-      if (value != null) return String(value);
-      if (copyPhase === 'in-progress') return 'Not available during initial copy';
-      return '--';
-    }
-    function formatLastGoodSyncValue(lastGoodSync, copyPhase) {
-      if (lastGoodSync) return lastGoodSync;
-      if (copyPhase === 'in-progress') return 'Not available during initial copy';
-      return '--';
-    }
-    function formatCopiedBytesText(byteWeighted) {
-      const copied = byteWeighted && Number(byteWeighted.copied_bytes);
-      const total = byteWeighted && Number(byteWeighted.total_bytes);
-      if (Number.isFinite(copied) && Number.isFinite(total) && total > 0) {
-        return formatBytes(copied) + ' of ' + formatBytes(total);
-      }
-      if (Number.isFinite(copied) && copied >= 0) return formatBytes(copied);
-      return '--';
-    }
-    function formatCopyPercentText(byteWeighted) {
-      const pct = byteWeighted && Number(byteWeighted.percent);
-      if (Number.isFinite(pct)) return pct.toFixed(1) + '%';
-      return '--';
-    }
-    function escapeHtml(str) {
-      const div = document.createElement('div');
-      div.appendChild(document.createTextNode(str));
-      return div.innerHTML;
-    }
-    function updateLastUpdated() {
-      const seconds = Math.round((Date.now() - lastStatusTime) / 1000);
-      document.getElementById('lastUpdated').textContent = seconds + 's ago';
-    }
-
-    // ---- Init ----
-    refreshStatus();
-    refreshLogs(true);
-    setInterval(refreshStatus, 5000);
-    setInterval(() => refreshLogs(false), 5000);
-    setInterval(updateLastUpdated, 1000);
-    setInterval(updateLogsUpdatedText, 1000);
-
+    pollStatus();
+    setInterval(updateTime, 1000);
+    setInterval(() => {
+      if (view === 'logs' && $('auto').checked) refreshLogs();
+    }, 5000);
   </script>
 </body>
 </html>
