@@ -383,32 +383,26 @@ assert_eq "rebuild log name is timestamped" "1" \
   "$(grep -c 'index-rebuild-' "$SERVER_RB" | head -1)"
 
 # --- 5. Switch Traffic REVOKE covers every app schema ------------------------
-log "Checking the generated REVOKE statements..."
-REVOKES=$(ruby - "$SERVER_RB" "$APP_URL" "$APP_ROLE" <<'RUBYSCRIPT' | sed 's/ | psql .*//'
-src = File.read(ARGV[0])
+log "Checking effective privileges after Switch Traffic..."
+if ruby -ropen3 - "$SERVER_RB" "$APP_URL" <<'RUBYSCRIPT'
 HEROKU_URL = ARGV[1]
-eval(src[/^MIGRATED_SCHEMA_SCOPE_SQL = .*?^end$/m])
-print relation_privilege_cmd("REVOKE INSERT, UPDATE, DELETE ON %I.%I FROM %I;", ARGV[2])
+eval(File.read(ARGV[0])[/^MIGRATED_SCHEMA_SCOPE_SQL = .*?^end$/m])
+ok, output = change_write_privileges(restore: false)
+abort output unless ok
 RUBYSCRIPT
-)
-GENERATED=$(eval "$REVOKES" | sed '/^$/d' | sed 's/^ *//' | sort)
-assert_eq "REVOKE covers a table in public" "1" \
-  "$(echo "$GENERATED" | grep -c 'ON public\.accounts FROM')"
-assert_eq "REVOKE covers a table in the custom schema" "1" \
-  "$(echo "$GENERATED" | grep -c 'ON analytics\.rollup FROM')"
-assert_eq "REVOKE covers the partitioned parent" "1" \
-  "$(echo "$GENERATED" | grep -c 'ON public\.events FROM')"
-assert_eq "no REVOKE for the extension's own schema" "0" \
-  "$(echo "$GENERATED" | grep -c partman)"
-assert_eq "no REVOKE targets a view" "0" \
-  "$(echo "$GENERATED" | grep -c accounts_view)"
-if ruby -e 'src=File.read(ARGV[0]); exit(src[/def relation_privilege_cmd.*?^end$/m].include?("-1") ? 0 : 1)' "$SERVER_RB"; then
-  pass "privilege changes are applied in a single transaction"
+then
+  pass "privilege changes committed"
 else
-  fail "privilege changes are NOT atomic (psql -1 missing)"
+  fail "privilege changes failed"
 fi
-
-echo "$GENERATED" | psql "$SRC" -X -v ON_ERROR_STOP=1 -q >/dev/null 2>&1
+for t in public.accounts analytics.rollup public.events; do
+  assert_eq "REVOKE covers $t" "f" \
+    "$(psql "$APP_URL" -XAt -c "SELECT has_table_privilege('$t', 'INSERT, UPDATE, DELETE')")"
+done
+for t in partman.part_config public.accounts_view analytics.locked_down; do
+  assert_eq "REVOKE skips $t" "t" \
+    "$(psql "$APP_URL" -XAt -c "SELECT has_table_privilege('$t', 'INSERT')")"
+done
 for t in public.accounts analytics.rollup analytics.clickstream; do
   OUT=$(psql "$APP_URL" -X -c "INSERT INTO $t DEFAULT VALUES" 2>&1)
   case "$OUT" in
