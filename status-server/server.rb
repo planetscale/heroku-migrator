@@ -836,7 +836,7 @@ rescue StandardError
   nil
 end
 
-def build_cutover_readiness(phase:, bucardo_status:)
+def build_cutover_readiness(phase:, state:, bucardo_status:)
   unless ["copying", "replicating", "switched"].include?(phase)
     return {
       "level" => "not_ready",
@@ -851,6 +851,7 @@ def build_cutover_readiness(phase:, bucardo_status:)
   soft_blockers = []
 
   if phase == "replicating" || phase == "copying"
+    hard_blockers << "replication_paused" if state == "paused"
     if bucardo_status.nil?
       hard_blockers << "bucardo_status_unavailable"
     else
@@ -870,7 +871,7 @@ def build_cutover_readiness(phase:, bucardo_status:)
     {
       "level" => "blocked",
       "can_force" => false,
-      "message" => "Cutover is blocked until safety checks pass.",
+      "message" => state == "paused" ? "Resume replication before switching traffic." : "Cutover is blocked until safety checks pass.",
       "hard_blockers" => hard_blockers,
       "soft_blockers" => soft_blockers,
       "unbuilt_indexes" => unbuilt,
@@ -1404,6 +1405,7 @@ server.mount_proc "/status" do |req, res|
 
   combined["cutover_readiness"] = build_cutover_readiness(
     phase: combined["phase"],
+    state: combined["state"],
     bucardo_status: bucardo_status,
   )
   combined["progress_signals"] = build_progress_signals(
@@ -1829,14 +1831,9 @@ end
 
 # POST /switch-traffic
 mount_cutover_action(server, "/switch-traffic", %w[replicating]) do |req, res, current|
-  if current["state"] == "paused"
-    res.status = 409
-    res.body = JSON.generate({ success: false, error: "Resume replication before switching traffic." })
-    next
-  end
-
   readiness = build_cutover_readiness(
     phase: current["phase"],
+    state: current["state"],
     bucardo_status: get_bucardo_status,
   )
 
@@ -1846,7 +1843,7 @@ mount_cutover_action(server, "/switch-traffic", %w[replicating]) do |req, res, c
     res.status = 409
     res.body = JSON.generate({
       success: false,
-      error: "Cutover is blocked by replication health checks.",
+      error: readiness["message"],
       code: "cutover_blocked",
       readiness: readiness,
     })

@@ -259,8 +259,11 @@ fi
 http_check POST /switch-traffic 200 '"success":false'
 [ "$(get_status_field phase)" = replicating ] && pass "Failed REVOKE keeps replication active" || fail "Failed REVOKE advanced phase"
 http_check POST /pause-sync 200 '"success":true'
+[ "$(get_status_field cutover_readiness.level)" = blocked ] && pass "Paused replication blocks readiness" || fail "Paused replication reported ready"
+http_check POST '/switch-traffic?force=1' 409 "replication_paused"
 http_check POST /switch-traffic 409 "Resume replication"
 http_check POST /resume-sync 200 '"success":true'
+[ "$(get_status_field cutover_readiness.level)" = ready ] && pass "Resuming restores readiness" || fail "Resume left stale blocker"
 touch "$TEST_STATE_DIR/privileges_ok"
 http_check POST /switch-traffic 200 '"success":true'
 http_check POST /pause-sync 409
