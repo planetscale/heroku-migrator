@@ -368,12 +368,7 @@ Bucardo's triggers stay on your Heroku database while paused, so writes still ca
 
 ### Step 3: Switch traffic
 
-When the dashboard shows **Ready to switch traffic**, click **Switch traffic** to block writes on your Heroku database. This runs a SQL `REVOKE` command that removes `INSERT`, `UPDATE`, and `DELETE` privileges from your Heroku database user, once for each schema being migrated:
-
-```sql
-REVOKE INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public FROM your_heroku_user;
-REVOKE INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA your_other_schema FROM your_heroku_user;
-```
+When the dashboard shows **Ready to switch traffic**, click **Switch traffic**. The migrator revokes `INSERT`, `UPDATE`, and `DELETE` privileges on migrated tables from the user in `HEROKU_URL`. If other roles can write to the source, stop those writers separately before switching.
 
 For production apps, consider enabling Heroku maintenance mode before clicking
 **Switch Traffic**. The migrator blocks writes on the source database, but it
@@ -381,7 +376,7 @@ does not update your application's config vars, restart dynos, or verify the app
 against PlanetScale. Maintenance mode keeps user traffic out of the handoff
 window while you update and test the app.
 
-After this, your app can still **read** from Heroku, but any **write** query will fail with a permission error. This ensures no new data is written to Heroku while you switch over.
+After a successful switch, your app can still read from Heroku. Inserts, updates, and deletes using the migration role will fail with a permission error.
 
 **Verify the migration.** Now that writes are blocked, the source is frozen and the two databases can fully match — the most reliable moment to check. You can click **Verify Migration** in the dashboard to run an automated source-vs-target comparison. It usually finishes in under a minute and checks, at a high level:
 
