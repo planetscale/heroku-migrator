@@ -90,6 +90,14 @@ has '"order items" *300 = 300' && pass "spaced table counted as one table (300 =
 printf '%s\n' "$OUT" | grep -qE '^\s+\[(PASS|FAIL|WARN)\]\s+items' \
   && fail "table name still split on whitespace" || pass "no split-name artifact rows"
 
+# Matching data can still have delta records waiting for Bucardo's purge.
+(
+  bucardo() { echo 'Total deltas for database heroku: 7'; }
+  export -f bucardo
+  run_verify
+  [ "$RC" -eq 2 ] && has 'heroku: 7' && has 'until the next purge'
+) && pass "unpurged deltas still block verification" || fail "missing delta failure or retry guidance"
+
 # Row-count differences in these tables must actually be detected now.
 t "DELETE FROM \"order items\" WHERE id <= 7"
 run_verify

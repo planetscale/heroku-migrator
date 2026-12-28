@@ -92,8 +92,8 @@ COL="SELECT table_schema||'.'||table_name||' '||column_name||' '||data_type||' n
        AND table_schema||'.'||table_name NOT IN ($EXT_OWNED)
      ORDER BY 1"
 MISS=$(comm -23 <(q "$SRC" "$COL"|sort) <(q "$TGT" "$COL"|sort) 2>/dev/null || true)
-[ -z "$MISS" ] && pass "All column definitions match" || { fail "Columns missing/changed in target ($(lc "$MISS")):"; echo "$MISS" | head -30 | sed 's/^/         /'; }
 check_queries
+[ -z "$MISS" ] && pass "All column definitions match" || { fail "Columns missing/changed in target ($(lc "$MISS")):"; echo "$MISS" | head -30 | sed 's/^/         /'; }
 
 # ---------------------------------------------------------------------------
 section "4  INDEXES"
@@ -102,9 +102,9 @@ IDX="SELECT schemaname||'.'||tablename||' '||indexname||' '||indexdef FROM pg_in
        AND schemaname||'.'||tablename NOT IN ($EXT_OWNED) ORDER BY 1"
 MISS=$(comm -23 <(q "$SRC" "$IDX"|sort) <(q "$TGT" "$IDX"|sort) 2>/dev/null || true)
 EXTRA=$(comm -13 <(q "$SRC" "$IDX"|sort) <(q "$TGT" "$IDX"|sort) 2>/dev/null || true)
+check_queries
 [ -z "$MISS" ] && pass "All indexes present in target" || { fail "Indexes missing in target ($(lc "$MISS")):"; echo "$MISS" | head -30 | sed 's/^/         /'; }
 [ -n "$EXTRA" ] && { warn "Extra indexes in target ($(lc "$EXTRA")):"; echo "$EXTRA" | head -10 | sed 's/^/         /'; }
-check_queries
 
 # ---------------------------------------------------------------------------
 section "5  CONSTRAINTS (PK / FK / UNIQUE / CHECK; NOT NULL excluded)"
@@ -114,16 +114,18 @@ CON="SELECT n.nspname||'.'||t.relname||' '||c.conname||' '||c.contype::text||' '
      WHERE n.nspname NOT IN ($ART_SCHEMAS) AND t.relname<>'$ART_TABLE' AND c.contype<>'n'
        AND n.nspname||'.'||t.relname NOT IN ($EXT_OWNED) ORDER BY 1"
 MISS=$(comm -23 <(q "$SRC" "$CON"|sort) <(q "$TGT" "$CON"|sort) 2>/dev/null || true)
-[ -z "$MISS" ] && pass "All constraints present and matching in target" || { fail "Constraints missing/changed in target ($(lc "$MISS")):"; echo "$MISS" | head -30 | sed 's/^/         /'; }
 check_queries
+[ -z "$MISS" ] && pass "All constraints present and matching in target" || { fail "Constraints missing/changed in target ($(lc "$MISS")):"; echo "$MISS" | head -30 | sed 's/^/         /'; }
 
 # ---------------------------------------------------------------------------
 section "6  SEQUENCES"
 SEQ="SELECT n.nspname||'.'||c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
      WHERE c.relkind='S' AND n.nspname NOT IN ($ART_SCHEMAS)
         AND n.nspname||'.'||c.relname NOT IN ($EXT_OWNED) ORDER BY 1"
-MISS=$(comm -23 <(q "$SRC" "$SEQ"|sort) <(q "$TGT" "$SEQ"|sort) 2>/dev/null || true)
-[ -z "$MISS" ] && pass "All sequences present in target ($(lc "$(q "$SRC" "$SEQ")") sequences)" || { fail "Sequences missing in target:"; echo "$MISS" | sed 's/^/         /'; }
+SRC_SEQ=$(q "$SRC" "$SEQ")
+MISS=$(comm -23 <(echo "$SRC_SEQ"|sort) <(q "$TGT" "$SEQ"|sort) 2>/dev/null || true)
+check_queries
+[ -z "$MISS" ] && pass "All sequences present in target ($(lc "$SRC_SEQ") sequences)" || { fail "Sequences missing in target:"; echo "$MISS" | sed 's/^/         /'; }
 
 # Values, not just names
 SEQV="SELECT n.nspname||'.'||c.relname, COALESCE(COALESCE(s.last_value, s.start_value)::text,'')
@@ -233,7 +235,7 @@ else
         dn=$(printf '%s' "$line" | tr -d ',' | grep -oE '[0-9]+' | tail -1); dn=${dn:-0}
         DTOTAL=$((DTOTAL + dn))
         if [ "$dn" -gt 0 ]; then
-          fail "Total deltas for database $dname: $dn — not yet applied to target"
+          fail "Total deltas for database $dname: $dn — waiting for Bucardo to apply or purge changes"
         else
           info "$dname: 0 pending deltas"
         fi
@@ -241,7 +243,7 @@ else
       if [ "$DTOTAL" -eq 0 ]; then
         pass "All Bucardo deltas drained — target is caught up (0 pending deltas)"
       else
-        info "Writes are blocked, so this should reach 0 shortly; re-run once Bucardo drains and purges."
+        info "Already applied changes can still be counted until the next purge. Keep writes blocked and run verification again."
       fi
     fi
   fi
@@ -251,8 +253,8 @@ fi
 section "9  EXTENSIONS"
 EXT="SELECT extname||' '||extversion FROM pg_extension ORDER BY 1"
 MISS=$(comm -23 <(q "$SRC" "$EXT"|sort) <(q "$TGT" "$EXT"|sort) 2>/dev/null || true)
-[ -z "$MISS" ] && pass "All extensions present and same version in target" || { warn "Extensions missing/version-mismatched in target:"; echo "$MISS" | sed 's/^/         /'; }
 check_queries
+[ -z "$MISS" ] && pass "All extensions present and same version in target" || { warn "Extensions missing/version-mismatched in target:"; echo "$MISS" | sed 's/^/         /'; }
 
 # ---------------------------------------------------------------------------
 section "SUMMARY"

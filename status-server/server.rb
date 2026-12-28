@@ -12,6 +12,7 @@
 #   POST /cleanup        - Runs rm-bucardo-repl.sh to tear down replication
 
 require "webrick"
+require "open3"
 require "webrick/httpauth"
 require "json"
 require "tmpdir"
@@ -374,22 +375,61 @@ MIGRATED_RELATION_SCOPE_SQL = <<~SQL.freeze
   AND pg_catalog.has_table_privilege(current_user, c.oid, 'TRIGGER')
 SQL
 
-def relation_privilege_cmd(statement, username)
-  gen = "SELECT format('#{statement}', n.nspname, c.relname, '#{username}') " \
-        "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace " \
-        "WHERE #{MIGRATED_RELATION_SCOPE_SQL.gsub("\n", " ")} " \
-        "AND c.relkind IN ('r', 'p') ORDER BY n.nspname, c.relname;"
-  "psql \"#{HEROKU_URL}\" -A -t -c \"#{gen}\" | psql \"#{HEROKU_URL}\" -v ON_ERROR_STOP=1 -1"
+# A single statement makes enumeration and privilege changes atomic. A shell
+# pipeline can silently succeed when the generating psql fails or emits no rows.
+def change_write_privileges(restore:)
+  return [false, "HEROKU_URL not configured"] if HEROKU_URL.to_s.empty?
+
+  command = restore ? "GRANT INSERT, UPDATE, DELETE ON %I.%I TO %I" :
+                      "REVOKE INSERT, UPDATE, DELETE ON %I.%I FROM %I"
+  # REVOKE may succeed with a warning or leave inherited or column grants.
+  # Check effective access before committing any of the changes.
+  invalid = if restore
+    %w[INSERT UPDATE DELETE].map { |op| "NOT has_table_privilege(r.oid, '#{op}')" }.join(" OR ")
+  else
+    "has_table_privilege(r.oid, 'DELETE') OR has_any_column_privilege(r.oid, 'INSERT, UPDATE')"
+  end
+  sql = <<~SQL
+    DO $cutover$
+    DECLARE r record;
+    BEGIN
+      FOR r IN
+        SELECT c.oid, n.nspname, c.relname
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE #{MIGRATED_RELATION_SCOPE_SQL}
+          AND c.relkind IN ('r', 'p')
+        ORDER BY n.nspname, c.relname
+      LOOP
+        EXECUTE format('#{command}', r.nspname, r.relname, current_user);
+        IF #{invalid} THEN
+          RAISE EXCEPTION 'Could not #{restore ? "restore" : "block"} writes on %.%', r.nspname, r.relname;
+        END IF;
+      END LOOP;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'No migrated tables found for cutover';
+      END IF;
+    END
+    $cutover$;
+  SQL
+  output, status = Open3.capture2e("psql", HEROKU_URL, "-X", "-v", "ON_ERROR_STOP=1", "-c", sql)
+  [status.success?, output]
+end
+
+class PreflightError < StandardError; end
+
+def preflight_query(sql)
+  raise PreflightError, "HEROKU_URL not configured" if HEROKU_URL.to_s.empty?
+
+  output, _, status = Open3.capture3("psql", HEROKU_URL, "-XAt", "-v", "ON_ERROR_STOP=1", "-c", sql)
+  raise PreflightError, "Could not inspect Heroku tables. Check the connection and permissions, then retry." unless status.success?
+  output.strip
 end
 
 def partman_template_exclusion_sql
-  return "" unless HEROKU_URL
-  pm = `psql "#{HEROKU_URL}" -A -t -c "SELECT quote_ident(n.nspname) FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_partman';" 2>/dev/null`.strip
+  pm = preflight_query("SELECT quote_ident(n.nspname) FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_partman';")
   return "" if pm.empty?
   " AND (n.nspname || '.' || c.relname) NOT IN " \
   "(SELECT template_table FROM #{pm}.part_config WHERE template_table IS NOT NULL)"
-rescue StandardError
-  ""
 end
 
 def list_public_tables
@@ -404,8 +444,6 @@ end
 # Returns migrated tables that have no primary key and no unique index.
 # Bucardo needs at least one to reliably identify rows during replication.
 def check_tables_without_pk_or_unique
-  return [] unless HEROKU_URL
-
   query = "SELECT n.nspname || '.' || c.relname FROM pg_class c " \
           "JOIN pg_namespace n ON n.oid = c.relnamespace " \
           "WHERE #{MIGRATED_RELATION_SCOPE_SQL.gsub("\n", " ")} AND c.relkind = 'r' " \
@@ -415,11 +453,9 @@ def check_tables_without_pk_or_unique
           "  WHERE i.indrelid = c.oid " \
           "  AND (i.indisprimary OR i.indisunique)" \
           ") ORDER BY n.nspname, c.relname;"
-  output = `psql "#{HEROKU_URL}" -A -t -c "#{query}" 2>/dev/null`.strip
+  output = preflight_query(query)
   return [] if output.empty?
   output.split("\n").map { |t| normalize_table_name(t) }.compact.uniq
-rescue StandardError
-  []
 end
 
 # Returns tables that contain at least one generated column,
@@ -427,8 +463,6 @@ end
 # columns in COPY, so the migrator's setup script registers customcols overrides
 # for them automatically. 
 def check_tables_with_generated_columns
-  return [] unless HEROKU_URL
-
   query = "SELECT n.nspname, c.relname, a.attname " \
           "FROM pg_attribute a " \
           "JOIN pg_class c ON c.oid = a.attrelid " \
@@ -440,7 +474,7 @@ def check_tables_with_generated_columns
           "  AND a.attnum > 0 AND NOT a.attisdropped " \
           "  AND a.attgenerated <> '' " \
           "ORDER BY n.nspname, c.relname, a.attnum;"
-  output = `psql "#{HEROKU_URL}" -A -t -F"|" -c "#{query}" 2>/dev/null`.strip
+  output = preflight_query(query)
   return [] if output.empty?
 
   by_table = {}
@@ -458,8 +492,6 @@ def check_tables_with_generated_columns
   end
 
   by_table.map { |table, columns| { "table" => table, "columns" => columns.uniq } }
-rescue StandardError
-  []
 end
 
 def capture_table_size_estimates
@@ -636,14 +668,9 @@ def build_progress_signals(phase:, bucardo_status:, readiness:)
   persisted_completed = Array(state["completed_tables"]).map { |t| normalize_table_name(t) }.compact
   completed_tables = (persisted_completed + detected_completed).uniq
   current_table = extract_current_table(log_tail, known_tables)
-  tables_in_sync = bucardo_status.is_a?(Hash) ? bucardo_status["tables_in_sync"].to_i : 0
   copy_phase = bucardo_status.is_a?(Hash) ? bucardo_status["initial_copy_phase"] : "unknown"
   tables_completed = completed_tables.length
-  # Bucardo "tables in sync" may include sequences and can overcount vs copy tables.
-  # Only trust it when it is within the known table count.
-  if tables_in_sync > 0 && total_tables > 0 && tables_in_sync <= total_tables
-    tables_completed = [tables_completed, tables_in_sync].max
-  end
+  # "Tables in sync" counts enrolled relations, not completed COPYs.
   tables_completed = total_tables if copy_phase == "finished" && total_tables > 0
   tables_completed = [tables_completed, total_tables].min if total_tables > 0
 
@@ -670,18 +697,18 @@ def build_progress_signals(phase:, bucardo_status:, readiness:)
       end
     end
   end
-  if copied_bytes <= 0 && total_bytes > 0 && total_tables > 0 && tables_completed > 0
-    copied_bytes = ((tables_completed.to_f / total_tables) * total_bytes).round
-    byte_estimate_mode = "table_ratio_estimate"
+  if copy_phase == "finished"
+    copied_bytes = total_bytes
+    byte_estimate_mode = "finished"
   end
   # Live relation sizes can move up/down during copy due to storage internals.
   # Keep progress monotonic so operators do not see regressions in UI.
-  previous_max_copied = state["max_copied_bytes_seen"].to_i
+  previous_max_copied = state["max_observed_bytes"].to_i
   if copy_phase == "in-progress" && copied_bytes < previous_max_copied
     copied_bytes = previous_max_copied
     byte_estimate_mode = "target_size_estimate_monotonic" if byte_estimate_mode == "target_size_estimate"
   end
-  state["max_copied_bytes_seen"] = [previous_max_copied, copied_bytes].max
+  state["max_observed_bytes"] = [previous_max_copied, copied_bytes].max
   byte_percent = total_bytes > 0 ? ((copied_bytes.to_f / total_bytes) * 100.0).round(1) : 0.0
 
   now = Time.now.utc
@@ -804,12 +831,12 @@ end
 
 def unbuilt_rebuild_objects
   out = `psql "#{PLANETSCALE_URL}" -A -t -c "SELECT count(*) FROM _ps_migrator.dropped_indexes WHERE status IN ('pending','building','failed')" 2>/dev/null`.strip
-  out =~ /\A\d+\z/ ? out.to_i : 0
+  out.to_i if $?&.success? && out.match?(/\A\d+\z/)
 rescue StandardError
-  0
+  nil
 end
 
-def build_cutover_readiness(phase:, bucardo_status:)
+def build_cutover_readiness(phase:, state:, bucardo_status:)
   unless ["copying", "replicating", "switched"].include?(phase)
     return {
       "level" => "not_ready",
@@ -824,6 +851,7 @@ def build_cutover_readiness(phase:, bucardo_status:)
   soft_blockers = []
 
   if phase == "replicating" || phase == "copying"
+    hard_blockers << "replication_paused" if state == "paused"
     if bucardo_status.nil?
       hard_blockers << "bucardo_status_unavailable"
     else
@@ -836,16 +864,17 @@ def build_cutover_readiness(phase:, bucardo_status:)
     end
 
     unbuilt = unbuilt_rebuild_objects
-    soft_blockers << "deferred_indexes_not_rebuilt (#{unbuilt})" if unbuilt > 0
+    soft_blockers << "deferred_indexes_not_rebuilt (#{unbuilt})" if unbuilt.to_i > 0
   end
 
   if hard_blockers.any?
     {
       "level" => "blocked",
       "can_force" => false,
-      "message" => "Cutover is blocked until safety checks pass.",
+      "message" => state == "paused" ? "Resume replication before switching traffic." : "Cutover is blocked until safety checks pass.",
       "hard_blockers" => hard_blockers,
       "soft_blockers" => soft_blockers,
+      "unbuilt_indexes" => unbuilt,
     }
   elsif soft_blockers.any?
     {
@@ -854,6 +883,7 @@ def build_cutover_readiness(phase:, bucardo_status:)
       "message" => "Cutover has warnings. You can override if replication appears healthy.",
       "hard_blockers" => hard_blockers,
       "soft_blockers" => soft_blockers,
+      "unbuilt_indexes" => unbuilt,
     }
   else
     {
@@ -862,6 +892,7 @@ def build_cutover_readiness(phase:, bucardo_status:)
       "message" => "Cutover readiness checks passed.",
       "hard_blockers" => hard_blockers,
       "soft_blockers" => soft_blockers,
+      "unbuilt_indexes" => unbuilt,
     }
   end
 end
@@ -1233,8 +1264,14 @@ server.mount_proc "/preflight-checks" do |req, res|
   require_auth(req, res)
   res.content_type = "application/json"
 
-  tables = check_tables_without_pk_or_unique
-  generated = check_tables_with_generated_columns
+  begin
+    tables = check_tables_without_pk_or_unique
+    generated = check_tables_with_generated_columns
+  rescue PreflightError => e
+    res.status = 503
+    res.body = JSON.generate({ success: false, all_tables_valid: false, error: e.message })
+    next
+  end
   res.body = JSON.generate({
     tables_without_pk_or_unique: tables,
     all_tables_valid: tables.empty?,
@@ -1368,6 +1405,7 @@ server.mount_proc "/status" do |req, res|
 
   combined["cutover_readiness"] = build_cutover_readiness(
     phase: combined["phase"],
+    state: combined["state"],
     bucardo_status: bucardo_status,
   )
   combined["progress_signals"] = build_progress_signals(
@@ -1405,7 +1443,13 @@ server.mount_proc "/start-migration" do |req, res|
   start_new_rebuild_log
 
   # Block if any tables lack a primary key or unique index
-  bad_tables = check_tables_without_pk_or_unique
+  begin
+    bad_tables = check_tables_without_pk_or_unique
+  rescue PreflightError => e
+    res.status = 503
+    res.body = JSON.generate({ success: false, error: e.message, message: e.message })
+    next
+  end
   unless bad_tables.empty?
     res.body = JSON.generate({
       success: false,
@@ -1580,24 +1624,39 @@ server.mount_proc "/start-copy" do |req, res|
   res.body = JSON.generate({ success: true, message: "Data copy request accepted." })
 end
 
-# POST /pause-sync - pauses Bucardo replication (triggers still track changes)
-server.mount_proc "/pause-sync" do |req, res|
-  require_auth(req, res)
+# Serialize competing operator actions across browser tabs. Read the phase
+# inside the lock and keep it through the command and status-file update.
+$cutover_mutex = Mutex.new
 
-  unless req.request_method == "POST"
-    res.status = 405
+def mount_cutover_action(server, path, phases, &action)
+  server.mount_proc path do |req, res|
+    require_auth(req, res)
     res.content_type = "application/json"
-    res.body = JSON.generate({ error: "Method not allowed" })
-    next
+    unless req.request_method == "POST"
+      res.status = 405
+      res.body = JSON.generate({ error: "Method not allowed" })
+      next
+    end
+
+    $cutover_mutex.synchronize do
+      current = read_status_file
+      unless phases.include?(current["phase"])
+        res.status = 409
+        res.body = JSON.generate({ success: false, error: "#{path} is unavailable during #{current['phase']}. Refresh the migration status." })
+        next
+      end
+      action.call(req, res, current)
+    end
   end
+end
 
-  res.content_type = "application/json"
-
+# POST /pause-sync - pauses Bucardo replication (triggers still track changes)
+mount_cutover_action(server, "/pause-sync", %w[replicating]) do |_req, res, current|
   output = `bucardo pause planetscale_import 2>&1`
   success = $?.success?
 
   if success
-    started_at = read_status_file["started_at"]
+    started_at = current["started_at"]
     File.write(STATUS_FILE, JSON.generate({
       phase: "replicating",
       state: "paused",
@@ -1611,23 +1670,12 @@ server.mount_proc "/pause-sync" do |req, res|
 end
 
 # POST /resume-sync - resumes Bucardo replication
-server.mount_proc "/resume-sync" do |req, res|
-  require_auth(req, res)
-
-  unless req.request_method == "POST"
-    res.status = 405
-    res.content_type = "application/json"
-    res.body = JSON.generate({ error: "Method not allowed" })
-    next
-  end
-
-  res.content_type = "application/json"
-
+mount_cutover_action(server, "/resume-sync", %w[replicating]) do |_req, res, current|
   output = `bucardo resume planetscale_import 2>&1`
   success = $?.success?
 
   if success
-    started_at = read_status_file["started_at"]
+    started_at = current["started_at"]
     File.write(STATUS_FILE, JSON.generate({
       phase: "replicating",
       state: "running",
@@ -1782,27 +1830,10 @@ server.mount_proc "/logs" do |req, res|
 end
 
 # POST /switch-traffic
-server.mount_proc "/switch-traffic" do |req, res|
-  require_auth(req, res)
-
-  unless req.request_method == "POST"
-    res.status = 405
-    res.content_type = "application/json"
-    res.body = JSON.generate({ error: "Method not allowed" })
-    next
-  end
-
-  res.content_type = "application/json"
-
-  current = read_status_file
-  unless current["phase"] == "replicating"
-    res.status = 409
-    res.body = JSON.generate({ success: false, error: "Switch traffic is only allowed during replicating phase.", phase: current["phase"] })
-    next
-  end
-
+mount_cutover_action(server, "/switch-traffic", %w[replicating]) do |req, res, current|
   readiness = build_cutover_readiness(
     phase: current["phase"],
+    state: current["state"],
     bucardo_status: get_bucardo_status,
   )
 
@@ -1812,7 +1843,7 @@ server.mount_proc "/switch-traffic" do |req, res|
     res.status = 409
     res.body = JSON.generate({
       success: false,
-      error: "Cutover is blocked by replication health checks.",
+      error: readiness["message"],
       code: "cutover_blocked",
       readiness: readiness,
     })
@@ -1830,29 +1861,19 @@ server.mount_proc "/switch-traffic" do |req, res|
     next
   end
 
-  if HEROKU_URL.nil? || HEROKU_URL.empty?
-    res.status = 500
-    res.body = JSON.generate({ error: "HEROKU_URL not configured" })
+  # A dashboard override applies only to the warnings the operator saw.
+  # Older API clients send force=1 without the optional reviewed list.
+  reviewed = query_params["reviewed"]
+  if force_override && reviewed && reviewed != JSON.generate(readiness["soft_blockers"])
+    res.status = 409
+    res.body = JSON.generate({ success: false, error: "Cutover warnings changed. Review the latest checks.", readiness: readiness })
     next
   end
 
-  # Extract the Heroku username from the URL for the REVOKE command
-  username = HEROKU_URL.split("/")[2]&.split(":")&.first
-  if username.nil?
-    res.status = 500
-    res.body = JSON.generate({ error: "Could not parse username from HEROKU_URL" })
-    next
-  end
-
-  cmd = relation_privilege_cmd(
-    "REVOKE INSERT, UPDATE, DELETE ON %I.%I FROM %I;", username
-  )
-  output = `#{cmd} 2>&1`
-  success = $?.success?
-
+  success, output = change_write_privileges(restore: false)
   if success
     switched_at = Time.now.utc.iso8601
-    started_at = read_status_file["started_at"]
+    started_at = current["started_at"]
     File.write(STATUS_FILE, JSON.generate({
       phase: "switched",
       state: "writes_revoked",
@@ -1860,6 +1881,7 @@ server.mount_proc "/switch-traffic" do |req, res|
       error: nil,
       started_at: started_at,
       switched_at: switched_at,
+      unbuilt_indexes: readiness["unbuilt_indexes"],
     }))
     write_persistent_state("switched", started_at: started_at, switched_at: switched_at)
   end
@@ -1868,33 +1890,10 @@ server.mount_proc "/switch-traffic" do |req, res|
 end
 
 # POST /revert-switch
-server.mount_proc "/revert-switch" do |req, res|
-  require_auth(req, res)
-
-  unless req.request_method == "POST"
-    res.status = 405
-    res.content_type = "application/json"
-    res.body = JSON.generate({ error: "Method not allowed" })
-    next
-  end
-
-  res.content_type = "application/json"
-
-  username = HEROKU_URL&.split("/")&.dig(2)&.split(":")&.first
-  if username.nil?
-    res.status = 500
-    res.body = JSON.generate({ error: "Could not parse username from HEROKU_URL" })
-    next
-  end
-
-  cmd = relation_privilege_cmd(
-    "GRANT INSERT, UPDATE, DELETE ON %I.%I TO %I;", username
-  )
-  output = `#{cmd} 2>&1`
-  success = $?.success?
-
+mount_cutover_action(server, "/revert-switch", %w[switched]) do |_req, res, current|
+  success, output = change_write_privileges(restore: true)
   if success
-    started_at = read_status_file["started_at"]
+    started_at = current["started_at"]
     File.write(STATUS_FILE, JSON.generate({
       phase: "replicating",
       state: "running",
@@ -1909,19 +1908,8 @@ server.mount_proc "/revert-switch" do |req, res|
 end
 
 # POST /cleanup
-server.mount_proc "/cleanup" do |req, res|
-  require_auth(req, res)
-
-  unless req.request_method == "POST"
-    res.status = 405
-    res.content_type = "application/json"
-    res.body = JSON.generate({ error: "Method not allowed" })
-    next
-  end
-
-  res.content_type = "application/json"
-
-  started_at = read_status_file["started_at"]
+mount_cutover_action(server, "/cleanup", %w[switched]) do |_req, res, current|
+  started_at = current["started_at"]
 
   File.write(STATUS_FILE, JSON.generate({
     phase: "cleaning_up",
@@ -1929,6 +1917,7 @@ server.mount_proc "/cleanup" do |req, res|
     message: "Removing Bucardo replication...",
     error: nil,
     started_at: started_at,
+    unbuilt_indexes: current["unbuilt_indexes"],
   }))
   write_persistent_state("cleaning_up", started_at: started_at)
 
@@ -1944,6 +1933,7 @@ server.mount_proc "/cleanup" do |req, res|
       error: success ? nil : output,
       started_at: started_at,
       completed_at: completed_at,
+      unbuilt_indexes: current["unbuilt_indexes"],
     }))
     # On success the rm script has dropped the _ps_migrator schema (incl. the
     # migration_state table) from the target -- do NOT write_persistent_state,
@@ -2072,26 +2062,7 @@ server.mount_proc "/verify-output" do |req, res|
 end
 
 # POST /abort - emergency stop: removes all Bucardo triggers and replication from any active phase
-server.mount_proc "/abort" do |req, res|
-  require_auth(req, res)
-
-  unless req.request_method == "POST"
-    res.status = 405
-    res.content_type = "application/json"
-    res.body = JSON.generate({ error: "Method not allowed" })
-    next
-  end
-
-  res.content_type = "application/json"
-
-  current = read_status_file
-  allowed_phases = %w[configuring ready_to_copy copying rebuilding_indexes index_rebuild_failed replicating error]
-  unless allowed_phases.include?(current["phase"])
-    res.status = 409
-    res.body = JSON.generate({ success: false, error: "Abort is not available in the current phase (#{current["phase"]})." })
-    next
-  end
-
+mount_cutover_action(server, "/abort", %w[configuring ready_to_copy copying rebuilding_indexes index_rebuild_failed replicating error]) do |_req, res, current|
   started_at = current["started_at"]
 
   File.write(STATUS_FILE, JSON.generate({

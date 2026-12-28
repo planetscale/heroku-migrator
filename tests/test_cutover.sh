@@ -48,7 +48,7 @@ http_check() {
   local method="$1" path="$2" expect_code="$3" expect_body="${4:-}"
   local url="http://127.0.0.1:$TEST_PORT$path"
   local response code body
-  response=$(curl -s -w "\n%{http_code}" -X "$method" "$url" 2>/dev/null)
+  response=$(curl -s -w "\n%{http_code}" -H "Content-Length: 0" -X "$method" "$url" 2>/dev/null)
   code=$(echo "$response" | tail -1)
   body=$(echo "$response" | sed '$d')
 
@@ -106,11 +106,18 @@ fi
 FAKE_BUCARDO
 chmod +x "$FAKE_BIN_DIR/bucardo"
 
-# Also create fake psql that always fails (for switch-traffic REVOKE)
+# Simulate failures independently for catalog, privilege and size queries.
 cat > "$FAKE_BIN_DIR/psql" << 'FAKE_PSQL'
 #!/bin/sh
-echo "fake psql: $*" >&2
-exit 1
+case "$*" in
+  *"DO \$cutover"*)
+    [ -f "$TEST_STATE_DIR/privileges_ok" ] || exit 1 ;;
+  *"count(*) FROM _ps_migrator.dropped_indexes"*) cat "$TEST_STATE_DIR/missing_indexes" 2>/dev/null || echo 0 ;;
+  *"i.indisprimary"*) [ ! -f "$TEST_STATE_DIR/key_failure" ] || exit 2 ;;
+  *"pg_total_relation_size"*)
+    if [ -n "$1" ]; then printf 'users|1000\norders|1000\n'; else printf 'users|0\norders|0\n'; fi ;;
+esac
+exit 0
 FAKE_PSQL
 chmod +x "$FAKE_BIN_DIR/psql"
 
@@ -219,6 +226,11 @@ write_status << 'EOF'
 {"phase":"replicating","state":"running","message":"Replicating","error":null,"started_at":"2026-01-01T00:00:00Z"}
 EOF
 
+http_check POST '/switch-traffic?force=1&reviewed=%5B%5D' 409 'Cutover warnings changed'
+http_check POST '/switch-traffic?force=1&reviewed=%5B%22replication_not_healthy%22%5D' 200 '"success":false'
+http_check POST /cleanup 409
+http_check POST /revert-switch 409
+
 # === SCENARIO 4: Cutover ready (no errors) ==================================
 
 log "Scenario 4: Cutover ready - clean state"
@@ -243,6 +255,26 @@ if [ "$level" = "ready" ]; then
 else
   fail "GET /status → cutover_readiness.level=$level (expected ready)"
 fi
+
+http_check POST /switch-traffic 200 '"success":false'
+[ "$(get_status_field phase)" = replicating ] && pass "Failed REVOKE keeps replication active" || fail "Failed REVOKE advanced phase"
+http_check POST /pause-sync 200 '"success":true'
+[ "$(get_status_field cutover_readiness.level)" = blocked ] && pass "Paused replication blocks readiness" || fail "Paused replication reported ready"
+http_check POST '/switch-traffic?force=1' 409 "replication_paused"
+http_check POST /switch-traffic 409 "Resume replication"
+http_check POST /resume-sync 200 '"success":true'
+[ "$(get_status_field cutover_readiness.level)" = ready ] && pass "Resuming restores readiness" || fail "Resume left stale blocker"
+touch "$TEST_STATE_DIR/privileges_ok"
+http_check POST /switch-traffic 200 '"success":true'
+http_check POST /pause-sync 409
+http_check POST /abort 409
+rm -f "$TEST_STATE_DIR/privileges_ok"
+http_check POST /revert-switch 200 '"success":false'
+[ "$(get_status_field phase)" = switched ] && pass "Failed GRANT stays switched" || fail "Failed GRANT changed phase"
+touch "$TEST_STATE_DIR/privileges_ok"
+http_check POST /revert-switch 200 '"success":true'
+http_check POST /cleanup 409
+[ ! -f "$TEST_STATE_DIR/rm_bucardo_repl_called" ] && pass "Stale cleanup never started teardown" || fail "Cleanup ran after revert"
 
 # === SCENARIO 5: Stale error with recent good sync ==========================
 
@@ -391,6 +423,52 @@ else
 fi
 
 echo 0 > "$TEST_STATE_DIR/mk_bucardo_repl_exit"
+
+log "Catalog lookup failures must block both preflight and start"
+write_status << 'EOF'
+{"phase":"waiting","state":"ready"}
+EOF
+rm -f "$TEST_STATE_DIR/mk_bucardo_repl_called"
+touch "$TEST_STATE_DIR/key_failure"
+http_check GET /preflight-checks 503 '"all_tables_valid":false'
+http_check POST /start-migration 503 '"success":false'
+[ ! -f "$TEST_STATE_DIR/mk_bucardo_repl_called" ] && pass "Preflight failure blocked setup" || fail "Setup ran without preflight"
+rm -f "$TEST_STATE_DIR/key_failure"
+http_check GET /preflight-checks 200 '"all_tables_valid":true'
+
+log "Enrolled tables are not proof of copy progress"
+write_status << 'EOF'
+{"phase":"copying","state":"initial_copy"}
+EOF
+write_bucardo_output << 'EOF'
+Current state : Copy orders
+Tables in sync : 2
+Onetimecopy : Yes
+EOF
+rm -f "$TEST_STATE_DIR/copy_progress.json"
+http_check GET /status 200 '"tables_completed":0,"total_tables":2'
+http_check GET /status 200 '"copied_bytes":0,"total_bytes":2000'
+
+log "Cutover remembers incomplete indexes even after teardown"
+write_status << 'EOF'
+{"phase":"replicating","state":"running"}
+EOF
+write_bucardo_output << 'EOF'
+Current state : Good
+Onetimecopy : No
+EOF
+echo 1 > "$TEST_STATE_DIR/missing_indexes"
+http_check POST /switch-traffic 409 "cutover_override_required"
+http_check POST '/switch-traffic?force=1&reviewed=%5B%22deferred_indexes_not_rebuilt%20%281%29%22%5D' 200 '"success":true'
+http_check GET /status 200 '"unbuilt_indexes":1'
+http_check POST /cleanup 200 '"success":true'
+for _ in $(seq 1 20); do
+  [ "$(get_status_field phase)" = completed ] && break
+  sleep 0.1
+done
+http_check GET /status 200 '"phase":"completed"'
+http_check GET /status 200 '"unbuilt_indexes":1'
+http_check POST /cleanup 409
 
 # === Summary ================================================================
 
