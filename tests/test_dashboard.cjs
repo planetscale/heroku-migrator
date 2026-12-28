@@ -42,6 +42,28 @@ async function open(t, initial) {
   return { page, api, update, action };
 }
 
+test('normal and override cutover warn that other roles can still write', async t => {
+  const { page, api, action, update } = await open(t, ready);
+  async function checkWarning(name) {
+    assert.match(await page.innerText('#content'), /Stop writes from other roles/);
+    await action(name);
+    const text = await page.innerText('#consequences');
+    assert.match(text, /HEROKU_URL/);
+    assert.match(text, /Stop writes from other roles/);
+    await page.click('#cancel');
+  }
+  await checkWarning('switch-traffic');
+  await update({ ...ready, cutover_readiness: {
+    level: 'warning', can_force: true, soft_blockers: ['replication_not_healthy']
+  } });
+  await checkWarning('switch-traffic?force=1');
+  await update(switched);
+  assert.match(await page.innerText('#intro'), /Keep other Heroku writers paused/);
+  await action('revert-switch');
+  assert.match(await page.innerText('#consequences'), /role in HEROKU_URL/);
+  assert.deepEqual(api.posts, []);
+});
+
 test('lost switch response is reconciled without replaying the POST', async t => {
   const { page, api, action } = await open(t, ready);
   api['/switch-traffic'] = route => {

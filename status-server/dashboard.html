@@ -708,13 +708,13 @@
         return stage('switch', ready ? 'Ready to switch traffic' : blocked ? 'Switching traffic is blocked' : 'Review before switching',
           ready ? 'The initial copy is complete. Bucardo is replicating changes from Heroku to PlanetScale.' : problems,
           '<div id="progress"></div>' +
-          notice('<strong>Switching blocks writes on Heroku.</strong> Reads will still work. Have your PlanetScale connection string ready to update your app’s <code>DATABASE_URL</code> immediately after the switch.') +
+          notice('<strong>Stop writes from other roles before switching.</strong> The migrator blocks writes to migrated tables only for the role in <code>HEROKU_URL</code>. Pause any apps or jobs that write to Heroku with other credentials. Have your PlanetScale connection string ready.') +
           actions(`<button class="primary" data-action="${warning ? 'switch-traffic?force=1' : 'switch-traffic'}" ${blocked ? 'disabled' : ''}>Switch traffic</button>` + pause + abort),
           summary + (b?.last_error ? notice('Last Bucardo error · ' + escapeHtml(b.last_error), 'error') : ''));
       }
       if (phase === 'switched') {
         return stage('app', 'Connect your app to PlanetScale',
-          'Heroku writes are blocked. Confirm the final changes have reached PlanetScale, then update your app to restore writes.',
+          'Writes are blocked for the role in HEROKU_URL. Keep other Heroku writers paused while you verify the migration and move them to PlanetScale.',
           indexReminder + `<ol class="instructions">
             <li><strong>Verify the migration</strong>
               <p>Run an optional check for pending changes, schema differences and row counts on a sample of tables.</p>
@@ -841,10 +841,11 @@
       $('updated').textContent = !lastUpdate ? 'Connecting…' : age < 5 ? 'Updated just now' : `Updated ${age}s ago`;
     }
 
+    const writeScope = 'Only the role in HEROKU_URL will lose write access to migrated tables. Stop writes from other roles before switching.';
     const confirmations = {
-      'switch-traffic': ['Switch traffic?', 'Heroku will reject writes until you point your app to PlanetScale. Reads will continue. Have your PlanetScale connection string ready.', 'Switch traffic'],
-      'switch-traffic?force=1': ['Override cutover warnings?', 'Heroku will reject writes until you update your app. Continue only if you’ve reviewed the warnings and confirmed replication is healthy. Hard blockers still apply.', 'Switch with override', true],
-      'revert-switch': ['Restore writes on Heroku?', 'This restores write access on Heroku. Changes already made on PlanetScale won’t sync back. Check your app’s connection string before resuming writes.', 'Revert switch'],
+      'switch-traffic': ['Switch traffic?', writeScope + ' Reads will continue. Have your PlanetScale connection string ready.', 'Switch traffic'],
+      'switch-traffic?force=1': ['Override cutover warnings?', writeScope + ' Continue only if you’ve reviewed the warnings and confirmed replication is healthy. Hard blockers still apply.', 'Switch with override', true],
+      'revert-switch': ['Restore writes on Heroku?', 'This restores writes for the role in HEROKU_URL. Changes already made on PlanetScale won’t sync back. Check your app’s connection string before resuming writes.', 'Revert switch'],
       cleanup: ['Complete migration?', 'Confirm your app is reading and writing to PlanetScale. This permanently stops replication and removes Bucardo triggers from Heroku. You can’t undo this step.', 'Complete migration', true],
       abort: ['Abort migration?', 'This stops replication and removes Bucardo triggers from Heroku. Data already copied to PlanetScale will remain. You’ll need to start over with an empty target.', 'Abort migration', true],
       'proceed-after-rebuild': ['Resume without all indexes?', 'Missing indexes can slow down queries or leave uniqueness unenforced. You’ll need to recreate them manually on PlanetScale.', 'Proceed anyway', true]

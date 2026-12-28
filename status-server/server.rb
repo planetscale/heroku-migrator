@@ -1877,7 +1877,7 @@ mount_cutover_action(server, "/switch-traffic", %w[replicating]) do |req, res, c
     File.write(STATUS_FILE, JSON.generate({
       phase: "switched",
       state: "writes_revoked",
-      message: "Write access revoked on Heroku. Waiting for final replication to complete.",
+      message: "Writes revoked on migrated tables for the role in HEROKU_URL. Keep other Heroku writers paused until cutover is complete.",
       error: nil,
       started_at: started_at,
       switched_at: switched_at,
@@ -1897,7 +1897,7 @@ mount_cutover_action(server, "/revert-switch", %w[switched]) do |_req, res, curr
     File.write(STATUS_FILE, JSON.generate({
       phase: "replicating",
       state: "running",
-      message: "Write access restored on Heroku. Replication continues.",
+      message: "Write access restored for the role in HEROKU_URL. Replication continues.",
       error: nil,
       started_at: started_at,
     }))
