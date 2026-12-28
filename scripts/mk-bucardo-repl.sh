@@ -68,6 +68,54 @@ if [ -n "$PM_SCHEMA" ]; then
       )"
 fi
 
+# Event triggers are database-wide, so --exclude-schema cannot filter them.
+# Heroku's triggers can prevent REASSIGN OWNED on the target. Select them by
+# their function's schema, never by a name that an application might also use.
+dump_schema() {
+  pg_dump --no-owner --no-privileges --no-publications --no-subscriptions --schema-only \
+    --exclude-schema=bucardo --exclude-schema=_ps_migrator --exclude-schema=pscale_extensions "$@" "$PRIMARY"
+}
+
+copy_schema() (
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  psql "$PRIMARY" -XAt -v ON_ERROR_STOP=1 -c "
+    SELECT t.oid, quote_ident(t.evtname) || ' ' || pg_get_userbyid(t.evtowner)
+    FROM pg_event_trigger t JOIN pg_proc p ON p.oid = t.evtfoid
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = '_heroku';" > "$work/exclude"
+
+  if [ -s "$work/exclude" ]; then
+    # Filter whole archive entries, including ALTER statements and multiline
+    # comments. An event trigger has its own OID but its comments do not.
+    echo "Excluding Heroku management event triggers from the schema copy."
+    dump_schema -Fc -f "$work/schema.dump"
+    pg_restore --list "$work/schema.dump" > "$work/list"
+    awk '
+      NR == FNR {
+        split($0, fields, "|")
+        skip[fields[1]] = 1
+        sub(/^[0-9]+[|]/, "")
+        labels[$0] = 1
+        next
+      }
+      $4 == "EVENT" && $5 == "TRIGGER" && ($3 in skip) { next }
+      {
+        tag = $0
+        if (sub(/^[0-9]+; 0 0 (COMMENT|SECURITY LABEL) - EVENT TRIGGER /, "", tag) && (tag in labels)) next
+        print
+      }
+    ' "$work/exclude" "$work/list" > "$work/restore"
+    pg_restore --no-owner --no-privileges -L "$work/restore" -f "$work/schema.sql" "$work/schema.dump"
+  else
+    dump_schema > "$work/schema.sql"
+  fi
+
+  sed -E "s/^CREATE SCHEMA (.+);$/CREATE SCHEMA IF NOT EXISTS \1;/" "$work/schema.sql" |
+  grep -v -E "$EXCLUDE_PATTERN" |
+  psql "$REPLICA" -X -a --set ON_ERROR_STOP=1
+)
+
 # Copy the schema from the primary to the replica.
 if [ "$SKIP_SCHEMA" -eq 0 ]; then
   echo "Copying schema from primary to replica..."
@@ -77,11 +125,7 @@ if [ "$SKIP_SCHEMA" -eq 0 ]; then
     EXCLUDE_PATTERN="$EXCLUDE_PATTERN|^SET transaction_timeout = 0;$"
   fi
 
-  pg_dump --no-owner --no-privileges --no-publications --no-subscriptions --schema-only \
-    --exclude-schema=bucardo --exclude-schema=_ps_migrator --exclude-schema=pscale_extensions "$PRIMARY" |
-  sed -E "s/^CREATE SCHEMA (.+);$/CREATE SCHEMA IF NOT EXISTS \1;/" |
-  grep -v -E "$EXCLUDE_PATTERN" |
-  psql "$REPLICA" -a --set ON_ERROR_STOP=1
+  copy_schema
 else
   echo "Skipping schema copy (--skip-schema flag set)"
 fi

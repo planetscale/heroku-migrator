@@ -356,6 +356,8 @@ Open **Migration** to review the table check, confirm extensions and storage, an
 
 The migrator copies your database structure (tables, indexes, constraints) from Heroku to PlanetScale and configures Bucardo replication. This runs on its own and typically takes a minute or two. It then stops and waits for you: no data is copied until you start the next step.
 
+The schema copy skips Heroku management event triggers that call functions in `_heroku`. These triggers can prevent you from reassigning objects owned by a temporary migration role. This affects new copies only. It leaves existing targets and application event triggers alone.
+
 ### Step 2: Data sync
 
 If you want to change the number of parallel jobs, expand **Index rebuild settings** and click **Apply** before starting. Click **Start data copy** to copy existing rows from Heroku to PlanetScale. Once the copy and any deferred index rebuilds finish, Bucardo applies changes made during the copy and keeps replicating new writes.

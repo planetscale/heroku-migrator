@@ -222,7 +222,7 @@ psql "$TGT" -X -v ON_ERROR_STOP=1 -c "CREATE SCHEMA partman; CREATE EXTENSION pg
 SED_EXPR=$(python3 - "$SETUP_SCRIPT" <<'PY'
 import re, sys, io
 s = io.open(sys.argv[1], encoding="utf-8").read()
-m = re.search(r'^\s*sed -E "(s/\^CREATE SCHEMA.*?)" \|$', s, re.M)
+m = re.search(r'^\s*sed -E "(s/\^CREATE SCHEMA[^"]*)"', s, re.M)
 if not m:
     sys.exit("could not find the CREATE SCHEMA sed in mk-bucardo-repl.sh")
 print(m.group(1).replace('\\1', '\\1'))
