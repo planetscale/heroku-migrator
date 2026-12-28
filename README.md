@@ -350,7 +350,7 @@ docker run -it \
 
 ## How the migration works
 
-Once you open the dashboard and click **Start Migration**, the process follows these steps:
+Open **Migration** to review the table check, confirm extensions and storage, and click **Start migration**. Follow the current step here throughout the migration. **Details** shows replication health and lets you export diagnostics. **Logs** lets you switch between setup, Bucardo and index rebuild output.
 
 ### Step 1: Setup
 
@@ -358,22 +358,17 @@ The migrator copies your database structure (tables, indexes, constraints) from 
 
 ### Step 2: Data sync
 
-Click **Start Data Copy** to begin. All existing rows are copied from Heroku to PlanetScale (the "initial copy"). Once that finishes, Bucardo enters real-time replication mode. Every new write to your Heroku database is automatically replicated to PlanetScale.
+If you want to change the number of parallel jobs, expand **Index rebuild settings** and click **Apply** before starting. Click **Start data copy** to copy existing rows from Heroku to PlanetScale. Once the copy and any deferred index rebuilds finish, Bucardo applies changes made during the copy and keeps replicating new writes.
 
 Your Heroku app continues running normally throughout this entire process. You don't need to do anything until you're ready to switch.
 
-For large databases, the initial copy can take hours. The dashboard shows progress and you can safely close the browser and come back later. The initial copy cannot be paused: Bucardo cannot resume a partial `COPY`, so the dashboard offers only **Abort Migration** while it runs. The **Pause Sync** button appears once the dashboard shows "Your databases are in sync". Pausing is safe from then on: changes are queued in Bucardo's `bucardo_delta` tables while paused and apply on Resume.
+For large databases, the initial copy can take hours. You can close the browser and come back later to check estimated progress. Bucardo cannot resume a partial `COPY`, so **Abort migration** is the only way to stop the initial copy. Once replication begins, **Pause sync** lets changes queue on Heroku until you click **Resume sync**.
 
 Bucardo's triggers stay on your Heroku database while paused, so writes still carry trigger overhead. Use **Abort Migration** if you need to remove the triggers entirely.
 
 ### Step 3: Switch traffic
 
-When the dashboard shows your databases are in sync, you're ready to cut over. Click **Switch Traffic** to block writes on your Heroku database. This runs a SQL `REVOKE` command that removes `INSERT`, `UPDATE`, and `DELETE` privileges from your Heroku database user, once for each schema being migrated:
-
-```sql
-REVOKE INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public FROM your_heroku_user;
-REVOKE INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA your_other_schema FROM your_heroku_user;
-```
+When the dashboard shows **Ready to switch traffic**, click **Switch traffic**. The migrator revokes `INSERT`, `UPDATE`, and `DELETE` privileges on migrated tables from the user in `HEROKU_URL`. If other roles can write to the source, stop those writers separately before switching.
 
 For production apps, consider enabling Heroku maintenance mode before clicking
 **Switch Traffic**. The migrator blocks writes on the source database, but it
@@ -381,7 +376,7 @@ does not update your application's config vars, restart dynos, or verify the app
 against PlanetScale. Maintenance mode keeps user traffic out of the handoff
 window while you update and test the app.
 
-After this, your app can still **read** from Heroku, but any **write** query will fail with a permission error. This ensures no new data is written to Heroku while you switch over.
+After a successful switch, your app can still read from Heroku. Inserts, updates, and deletes using the migration role will fail with a permission error.
 
 **Verify the migration.** Now that writes are blocked, the source is frozen and the two databases can fully match — the most reliable moment to check. You can click **Verify Migration** in the dashboard to run an automated source-vs-target comparison. It usually finishes in under a minute and checks, at a high level:
 
